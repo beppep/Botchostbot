@@ -208,7 +208,7 @@ function lobbyScreen() {
   const v = view;
   if (!ui.script) ui.script = new Set(v.scripts[0]?.characters ?? v.characters.map((c) => c.id));
   const playersHtml = v.lobby.map((p, i) => `<div class="row list-item">
-      <span class="grow">${i + 1}. ${esc(p.name)} ${p.id === v.host ? '<span class="badge">host</span>' : ''} ${p.online ? '' : '<span class="badge">offline</span>'}</span>
+      <span class="grow">${i + 1}. ${esc(p.name)} ${p.id === v.host ? '<span class="badge">host</span>' : ''} ${p.bot ? '<span class="badge">bot</span>' : p.online ? '' : '<span class="badge">offline</span>'}</span>
       ${v.isHost ? `<button class="small" data-action="move" data-id="${p.id}" data-dir="-1">↑</button><button class="small" data-action="move" data-id="${p.id}" data-dir="1">↓</button>${p.id !== v.you ? `<button class="small" data-action="kick" data-id="${p.id}">✕</button>` : ''}` : ''}
     </div>`).join('');
   const byTeam = (team) => v.characters.filter((c) => c.team === team);
@@ -217,6 +217,7 @@ function lobbyScreen() {
       <select id="scriptSel">${v.scripts.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}<option value="__all">All characters</option></select>
       ${['townsfolk', 'outsider', 'minion', 'demon'].map((t) => `<h3 class="team-${t}">${teamLabel[t]}</h3>${byTeam(t).map((c) => `<label class="row list-item"><input type="checkbox" data-char="${c.id}" ${ui.script.has(c.id) ? 'checked' : ''}><span class="grow"><b>${esc(c.name)}</b><br><span class="small muted">${esc(c.ability)}</span></span></label>`).join('') || '<p class="muted small">None yet.</p>'}`).join('')}
     </div>
+    <button class="block" data-action="addBot" style="margin-bottom:8px">🤖 Add a bot</button>
     <button class="primary block" data-action="start" ${v.lobby.length < 3 ? 'disabled' : ''}>Start game (${v.lobby.length} players)</button>` : '<p class="muted center">Waiting for the host to start…</p>';
   return `<p class="muted">Room code</p><div class="code">${esc(v.room)}</div>
     <p class="small muted">Others join at this same web address with the code. Seat order = order around the table.</p>
@@ -378,6 +379,7 @@ app.addEventListener('click', (e) => {
       return leave();
     case 'move': return send({ t: 'move', playerId: el.dataset.id, dir: Number(el.dataset.dir) });
     case 'kick': return send({ t: 'kick', playerId: el.dataset.id });
+    case 'addBot': return send({ t: 'addBot' });
     case 'start': return send({ t: 'start', script: [...ui.script] });
     case 'ack': return send({ t: 'ack' });
     case 'answer': return send({ t: 'answer', choice: promptValue(view.night.prompt, el) });

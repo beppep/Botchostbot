@@ -1,6 +1,7 @@
 // The game room. It runs ONLY on the host's phone, which acts as the server:
 // other phones send it messages, and it sends each phone its own view of the game.
 import { Game, GameError } from './engine/game.js';
+import { botStep, BOT_NAMES } from './bots.js';
 
 const SAVE_KEY = 'botc-host-room';
 const store = () => (new URLSearchParams(location.search).has('local') ? sessionStorage : localStorage);
@@ -18,6 +19,7 @@ export class Room {
     this.hostId = null;
     this.game = null;
     this.conns = new Map(); // playerId -> Set<conn>
+    this.botTimer = null;
   }
 
   // ---------- saving (so the host can reload the page) ----------
@@ -77,7 +79,7 @@ export class Room {
       you: playerId,
       isHost: playerId === this.hostId,
       host: this.hostId,
-      lobby: this.players.map((p) => ({ id: p.id, name: p.name, online: (this.conns.get(p.id)?.size ?? 0) > 0 })),
+      lobby: this.players.map((p) => ({ id: p.id, name: p.name, bot: !!p.bot, online: !!p.bot || (this.conns.get(p.id)?.size ?? 0) > 0 })),
     };
     if (!this.game) {
       return {
@@ -92,11 +94,31 @@ export class Room {
 
   broadcast() {
     this.save();
+    this.scheduleBots();
     for (const [pid, set] of this.conns) {
       if (!this.players.some((p) => p.id === pid)) continue;
       const view = this.view(pid);
       for (const c of set) c.send({ t: 'state', view });
     }
+  }
+
+  /** Bots act a moment after anything changes, so they feel like players. */
+  scheduleBots() {
+    if (!this.game || this.botTimer) return;
+    const bots = this.players.filter((p) => p.bot).map((p) => p.id);
+    if (!bots.length) return;
+    this.botTimer = setTimeout(() => {
+      this.botTimer = null;
+      if (this.game && botStep(this.game, bots)) this.broadcast();
+    }, 400 + Math.random() * 800);
+  }
+
+  addBot() {
+    if (this.game) throw new GameError('The game has already started.');
+    const taken = new Set(this.players.map((p) => p.name.toLowerCase()));
+    const name = BOT_NAMES.map((n) => `🤖 ${n}`).find((n) => !taken.has(n.toLowerCase()));
+    if (!name) throw new GameError('No more bot names.');
+    this.players.push({ id: randomId(6), name, token: randomId(16), bot: true });
   }
 
   addPlayer(name) {
@@ -172,6 +194,7 @@ export class Room {
         this.game = game;
         break;
       }
+      case 'addBot': hostOnly(); this.addBot(); break;
       case 'newGame': hostOnly(); this.game = null; break;
       case 'ack': needGame(); g.ack(playerId); break;
       case 'answer': needGame(); g.answer(playerId, msg.choice); break;

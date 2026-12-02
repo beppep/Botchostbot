@@ -15,6 +15,8 @@ Everyone sits together and talks as usual. The phones do the Storyteller's job:
 * **The day**: nominations, voting (with ghost votes), executions, and public "claim" abilities
   that anyone can use — or fake.
 * **Win conditions**, and the full grimoire revealed at the end.
+* **Bots** 🤖: the host can add bots in the lobby to fill seats or practise alone.
+  They answer at night, vote, and evil bots bluff — but they don't talk or nominate.
 
 ## Characters
 
