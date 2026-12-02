@@ -5,11 +5,11 @@
   "description": "A phone-based Storyteller for in-person social deduction games.",
   "type": "module",
   "scripts": {
-    "start": "node server/index.js",
+    "start": "node tools/serve.js",
+    "build": "node tools/build.js",
     "test": "node --test"
   },
-  "engines": { "node": ">=20" },
-  "dependencies": {
-    "ws": "^8.18.0"
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -226,6 +226,7 @@ export class Game {
     n.stage = 'choices';
     n.answers = {};
     n.prompts = {};
+    n.inFollowup = !!n.pendingFollowups;
     if (n.pendingFollowups) {
       for (const f of n.pendingFollowups) n.prompts[f.playerId] = { ...f.prompt, real: true };
     } else {
@@ -294,9 +295,10 @@ export class Game {
 
   resolveChoices() {
     const n = this.night;
-    if (n.pendingFollowups) {
-      const fs = n.pendingFollowups;
+    if (n.inFollowup) {
+      const fs = n.pendingFollowups ?? []; // empty if the game was reloaded mid-question
       n.pendingFollowups = null;
+      n.inFollowup = false;
       for (const f of fs) {
         const p = this.player(f.playerId);
         this.runSafely(p, () => f.resolve(makeContext(this, p, { characterId: f.characterId }), n.answers[p.id]));
@@ -513,6 +515,22 @@ export class Game {
     if (character && !this.script.includes(character)) throw new GameError('That character is not in the script.');
     if (!character) delete this.bluffs[p.id];
     else this.bluffs[p.id] = { character, backup: !!backup };
+  }
+
+  // ---------- saving ----------
+
+  /** Plain data, so the host's phone can save the game and resume after a reload. */
+  toJSON() {
+    const { defs, rng, ...rest } = this;
+    // Follow-up questions contain functions and cannot be saved.
+    const night = rest.night && { ...rest.night, followups: [], pendingFollowups: null };
+    return structuredClone({ ...rest, night });
+  }
+
+  static fromJSON(data, characters, rng = Math.random) {
+    const g = new Game({ players: [], characters, script: data.script, rng });
+    Object.assign(g, structuredClone(data));
+    return g;
   }
 
   // ---------- views ----------

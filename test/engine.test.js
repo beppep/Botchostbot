@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../engine/game.js';
-import { loadCharacters } from '../characters/index.js';
+import { loadCharacters } from '../tools/load-characters.js';
 import { pairInfo } from '../engine/helpers.js';
 
 const examples = await loadCharacters();

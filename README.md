@@ -23,27 +23,33 @@ make your own! See the guide: **[docs/CHARACTERS.md](docs/CHARACTERS.md)**.
 
 Scripts (which characters are in a game) live in [`scripts/`](scripts/).
 
-## Run it
+## How it works
 
-Needs [Node.js](https://nodejs.org) 20+.
+There is no server. **The phone that creates the game is the host**: it runs the game and keeps the secrets.
+The other phones connect straight to it (WebRTC, via [PeerJS](https://peerjs.com)'s free matchmaking server).
+So the whole app is just static files on GitHub Pages: **https://beppep.github.io/botchostbot/**
+
+* The host's phone must keep the app open during the game (it asks the screen to stay on).
+* If the host's page reloads, the game is saved on that phone and continues; other phones reconnect by themselves.
+* Players can reload too — they get their seat back.
+
+## Put it online
+
+Every push to `main` runs the tests and publishes the site with GitHub Actions
+([`.github/workflows/pages.yml`](.github/workflows/pages.yml)). One-time setup on GitHub:
+**Settings → Pages → Source: GitHub Actions**. (GitHub Pages needs a public repository, or a paid plan for private ones.)
+
+## Run it locally
+
+Needs [Node.js](https://nodejs.org) 20+. No dependencies to install.
 
 ```sh
-npm install
-npm start          # http://localhost:3000
+npm start      # builds into _site/ and serves http://localhost:3000
 npm test
 ```
 
-Everyone must reach the same server. On the same Wi-Fi, open `http://<your-computer's-IP>:3000` on each phone.
-
-## Put it online (free)
-
-[Render](https://render.com) works well and is free (the server sleeps when unused; the first load takes ~30 s):
-
-1. Sign in to Render with GitHub.
-2. **New → Blueprint**, pick this repository. It reads [`render.yaml`](render.yaml).
-3. You get a URL like `https://botchostbot.onrender.com` — share it with your friends.
-
-Games live in memory: if the server restarts, running games are lost.
+Testing alone: open `http://localhost:3000/?local` in several tabs of the same browser.
+In `?local` mode the tabs talk to each other directly (no internet), and each tab is a separate player.
 
 ## How a game goes
 
@@ -56,13 +62,13 @@ Games live in memory: if the server restarts, running games are lost.
 ## Project layout
 
 ```
+public/       the phone app (room.js = the host's game server, net.js = phone-to-phone)
 engine/       game rules (the Storyteller) — no character knowledge
   game.js     phases, night rounds, voting, deaths, wins
   context.js  the `ctx` API characters use
   helpers.js  ready-made info abilities with false-info + bluff support
 characters/   one file per character
 scripts/      character lists
-server/       web + websocket server
-public/       the phone app
+tools/        build (makes _site/, checks characters) and local server
 test/         tests
 ```

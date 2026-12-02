@@ -1,0 +1,201 @@
+// The game room. It runs ONLY on the host's phone, which acts as the server:
+// other phones send it messages, and it sends each phone its own view of the game.
+import { Game, GameError } from './engine/game.js';
+
+const SAVE_KEY = 'botc-host-room';
+const store = () => (new URLSearchParams(location.search).has('local') ? sessionStorage : localStorage);
+
+function randomId(bytes = 8) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export class Room {
+  constructor(code, characters, scripts) {
+    this.code = code;
+    this.characters = characters;
+    this.scripts = scripts;
+    this.players = []; // { id, name, token }
+    this.hostId = null;
+    this.game = null;
+    this.conns = new Map(); // playerId -> Set<conn>
+  }
+
+  // ---------- saving (so the host can reload the page) ----------
+
+  save() {
+    try {
+      store().setItem(SAVE_KEY, JSON.stringify({ code: this.code, players: this.players, hostId: this.hostId, game: this.game?.toJSON() ?? null }));
+    } catch {}
+  }
+  static load(characters, scripts) {
+    try {
+      const d = JSON.parse(store().getItem(SAVE_KEY));
+      if (!d) return null;
+      const r = new Room(d.code, characters, scripts);
+      r.players = d.players;
+      r.hostId = d.hostId;
+      r.game = d.game ? Game.fromJSON(d.game, characters) : null;
+      return r;
+    } catch (e) {
+      console.error('Could not restore room', e);
+      return null;
+    }
+  }
+  static clear() {
+    try { store().removeItem(SAVE_KEY); } catch {}
+  }
+
+  // ---------- connections ----------
+
+  /** conn: { send(obj), onMessage(fn), onClose(fn) } */
+  addConnection(conn) {
+    const session = {};
+    conn.onMessage((msg) => {
+      try {
+        this.handle(conn, session, msg);
+      } catch (e) {
+        if (!(e instanceof GameError)) console.error(e);
+        conn.send({ t: 'error', message: e.message });
+        this.broadcast();
+      }
+    });
+    conn.onClose(() => {
+      if (session.playerId) this.conns.get(session.playerId)?.delete(conn);
+      this.broadcast();
+    });
+  }
+
+  attach(pid, conn) {
+    for (const [, set] of this.conns) set.delete(conn);
+    if (!this.conns.has(pid)) this.conns.set(pid, new Set());
+    this.conns.get(pid).add(conn);
+  }
+
+  view(playerId) {
+    const base = {
+      room: this.code,
+      you: playerId,
+      isHost: playerId === this.hostId,
+      host: this.hostId,
+      lobby: this.players.map((p) => ({ id: p.id, name: p.name, online: (this.conns.get(p.id)?.size ?? 0) > 0 })),
+    };
+    if (!this.game) {
+      return {
+        ...base,
+        phase: 'lobby',
+        characters: Object.values(this.characters).map((c) => ({ id: c.id, name: c.name, team: c.team, ability: c.ability ?? '' })),
+        scripts: this.scripts,
+      };
+    }
+    return { ...base, ...this.game.viewFor(playerId) };
+  }
+
+  broadcast() {
+    this.save();
+    for (const [pid, set] of this.conns) {
+      if (!this.players.some((p) => p.id === pid)) continue;
+      const view = this.view(pid);
+      for (const c of set) c.send({ t: 'state', view });
+    }
+  }
+
+  addPlayer(name) {
+    name = String(name ?? '').trim().slice(0, 20);
+    if (!name) throw new GameError('Enter a name.');
+    if (this.game) throw new GameError('The game has already started.');
+    if (this.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new GameError('That name is taken.');
+    const p = { id: randomId(6), name, token: randomId(16) };
+    this.players.push(p);
+    this.hostId ??= p.id;
+    return p;
+  }
+
+  // ---------- messages ----------
+
+  handle(conn, session, msg) {
+    if (msg.t === 'join') {
+      const p = this.addPlayer(msg.name);
+      session.playerId = p.id;
+      this.attach(p.id, conn);
+      conn.send({ t: 'joined', room: this.code, playerId: p.id, token: p.token });
+      return this.broadcast();
+    }
+    if (msg.t === 'rejoin') {
+      const p = this.players.find((x) => x.id === msg.playerId && x.token === msg.token);
+      if (!p) return conn.send({ t: 'forget', message: 'That game is over or you were removed.' });
+      session.playerId = p.id;
+      this.attach(p.id, conn);
+      return this.broadcast();
+    }
+
+    const playerId = session.playerId;
+    if (!playerId) throw new GameError('Join the room first.');
+    const isHost = playerId === this.hostId;
+    const hostOnly = () => { if (!isHost) throw new GameError('Only the host can do that.'); };
+    const g = this.game;
+    const needGame = () => { if (!g) throw new GameError('The game has not started.'); };
+
+    switch (msg.t) {
+      case 'move': {
+        hostOnly();
+        if (g) throw new GameError('Seats are fixed once the game starts.');
+        const i = this.players.findIndex((p) => p.id === msg.playerId);
+        const j = i + (msg.dir < 0 ? -1 : 1);
+        if (i < 0 || j < 0 || j >= this.players.length) return;
+        [this.players[i], this.players[j]] = [this.players[j], this.players[i]];
+        break;
+      }
+      case 'kick': {
+        hostOnly();
+        if (g) throw new GameError('Cannot remove players during a game.');
+        if (msg.playerId === this.hostId) throw new GameError('The host cannot be removed.');
+        this.players = this.players.filter((p) => p.id !== msg.playerId);
+        for (const c of this.conns.get(msg.playerId) ?? []) c.send({ t: 'forget', message: 'The host removed you.' });
+        this.conns.delete(msg.playerId);
+        break;
+      }
+      case 'leave': {
+        if (isHost) throw new GameError('The host cannot leave — end the game instead.');
+        if (g) throw new GameError('You cannot leave during a game.');
+        this.players = this.players.filter((p) => p.id !== playerId);
+        this.conns.delete(playerId);
+        conn.send({ t: 'forget' });
+        break;
+      }
+      case 'start': {
+        hostOnly();
+        if (g) throw new GameError('Already started.');
+        const script = (msg.script ?? []).filter((id) => this.characters[id]);
+        if (!script.length) throw new GameError('Pick some characters.');
+        const game = new Game({ players: this.players, characters: this.characters, script });
+        game.start(); // throws if the script cannot fill the teams
+        this.game = game;
+        break;
+      }
+      case 'newGame': hostOnly(); this.game = null; break;
+      case 'ack': needGame(); g.ack(playerId); break;
+      case 'answer': needGame(); g.answer(playerId, msg.choice); break;
+      case 'nominate': needGame(); g.nominate(playerId, msg.target); break;
+      case 'vote': needGame(); g.vote(playerId, !!msg.yes); break;
+      case 'closeVote': hostOnly(); needGame(); g.closeVote(); break;
+      case 'endDay': hostOnly(); needGame(); g.endDay(); break;
+      case 'dayAbility': needGame(); g.useDayAbility(playerId, msg.character, msg.choice); break;
+      case 'bluff': needGame(); g.setBluff(playerId, msg.character || null, msg.backup !== false); break;
+      default: throw new GameError(`Unknown message ${msg.t}`);
+    }
+    this.broadcast();
+  }
+
+  /** A connection for the host's own screen (no network). */
+  localConnection(deliver) {
+    let onMsg = () => {};
+    const conn = {
+      send: (obj) => queueMicrotask(() => deliver(structuredClone(obj))),
+      onMessage: (fn) => { onMsg = fn; },
+      onClose: () => {},
+      fromUI: (obj) => onMsg(structuredClone(obj)),
+    };
+    this.addConnection(conn);
+    return conn;
+  }
+}

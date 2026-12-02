@@ -2,8 +2,16 @@
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 
-let ws;
+import { Room } from './room.js';
+import { startHost, joinHost, isLocal } from './net.js';
+import { loadAll } from './loader.js';
+
 let view = null;
+let conn = null; // host: local connection to its own Room; others: connection to the host's phone
+let room = null; // only on the host's phone
+let hostHandle = null;
+let status = '';
+let reconnectTimer = null;
 const ui = {
   selected: [], // players chosen in the current prompt
   mode: null, // null | 'nominate' | { ability: characterId }
@@ -14,8 +22,10 @@ const ui = {
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const saved = () => { try { return JSON.parse(localStorage.getItem('botc-session')); } catch { return null; } };
-const save = (s) => { try { s ? localStorage.setItem('botc-session', JSON.stringify(s)) : localStorage.removeItem('botc-session'); } catch {} };
+// In ?local test mode each tab is its own player, so use per-tab storage.
+const store = () => (isLocal ? sessionStorage : localStorage);
+const saved = () => { try { return JSON.parse(store().getItem('botc-session')); } catch { return null; } };
+const save = (s) => { try { s ? store().setItem('botc-session', JSON.stringify(s)) : store().removeItem('botc-session'); } catch {} };
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -24,26 +34,109 @@ function toast(msg) {
   toast.t = setTimeout(() => (toastEl.hidden = true), 3500);
 }
 
-function send(msg) {
-  if (ws?.readyState === 1) ws.send(JSON.stringify(msg));
-  else toast('Not connected — reconnecting…');
+function setStatus(st) {
+  status = st;
+  const el = document.getElementById('status');
+  if (el) el.outerHTML = statusBar();
 }
 
-function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  ws.onopen = () => {
-    const s = saved();
-    if (s) send({ t: 'rejoin', ...s });
-    else render();
-  };
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.t === 'joined') save({ room: msg.room, playerId: msg.playerId, token: msg.token });
-    else if (msg.t === 'forget') { save(null); view = null; render(); }
-    else if (msg.t === 'error') toast(msg.message);
-    else if (msg.t === 'state') { view = msg.view; render(); }
-  };
-  ws.onclose = () => setTimeout(connect, 1500);
+function onServer(msg) {
+  if (msg.t === 'joined') save({ ...saved(), room: msg.room, playerId: msg.playerId, token: msg.token });
+  else if (msg.t === 'forget') leave(msg.message);
+  else if (msg.t === 'error') toast(msg.message);
+  else if (msg.t === 'state') { view = msg.view; render(); }
+}
+
+function send(msg) {
+  if (!conn) return toast('Not connected — reconnecting…');
+  if (conn.fromUI) conn.fromUI(msg);
+  else conn.send(msg);
+}
+
+function newCode() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  return Array.from({ length: 4 }, () => letters[Math.floor(Math.random() * letters.length)]).join('');
+}
+
+let wakeLock = null;
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (room && document.visibilityState === 'visible') keepAwake(); });
+
+/** This phone becomes the host (the game server). */
+async function createGame(name) {
+  if (!String(name ?? '').trim()) return toast('Enter a name.');
+  setStatus('starting');
+  const { characters, scripts } = await loadAll();
+  for (let i = 0; i < 5; i++) {
+    room = new Room(newCode(), characters, scripts);
+    try {
+      hostHandle = await startHost(room.code, (c) => room.addConnection(c), setStatus);
+      break;
+    } catch (e) {
+      if (e.message !== 'taken') { setStatus(''); room = null; return toast(`Could not go online: ${e.message}`); }
+    }
+  }
+  save({ room: room.code, host: true });
+  conn = room.localConnection(onServer);
+  send({ t: 'join', name });
+  keepAwake();
+}
+
+/** The host reloaded the page: restore the saved room and go back online. */
+async function resumeHost(s) {
+  const { characters, scripts } = await loadAll();
+  room = Room.load(characters, scripts);
+  if (!room || room.code !== s.room) { room = null; Room.clear(); save(null); return render(); }
+  conn = room.localConnection(onServer);
+  send({ t: 'rejoin', playerId: s.playerId, token: s.token });
+  setStatus('reconnecting');
+  startHost(room.code, (c) => room.addConnection(c), setStatus, { fresh: false }).then((h) => (hostHandle = h));
+  keepAwake();
+}
+
+/** Connect to the host's phone. */
+async function connectTo(code, firstMsg, { quiet = false } = {}) {
+  clearTimeout(reconnectTimer);
+  setStatus('connecting');
+  try {
+    const c = await joinHost(code);
+    conn = c;
+    c.onMessage(onServer);
+    c.onClose(() => {
+      if (conn !== c) return;
+      conn = null;
+      setStatus('reconnecting');
+      scheduleReconnect();
+    });
+    setStatus('online');
+    c.send(firstMsg);
+  } catch (e) {
+    if (quiet) { setStatus('reconnecting'); scheduleReconnect(); }
+    else { setStatus(''); toast(e.message); }
+  }
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  const s = saved();
+  if (!s || s.host || !s.playerId) return;
+  reconnectTimer = setTimeout(() => connectTo(s.room, { t: 'rejoin', playerId: s.playerId, token: s.token }, { quiet: true }), 1000);
+}
+
+function leave(message) {
+  if (message) alert(message);
+  if (room) { Room.clear(); hostHandle?.close(); }
+  save(null);
+  location.reload();
+}
+
+function statusBar() {
+  const text = room
+    ? (status === 'online' ? `📡 You are the host — keep this app open (room ${room.code})` : '📡 Host: going online…')
+    : status === 'online' ? '' : status === 'connecting' ? 'Connecting…' : status === 'reconnecting' ? '⚠️ Lost connection — reconnecting…' : '';
+  return `<div id="status" class="status ${status === 'online' ? '' : 'warn'}" ${text ? '' : 'hidden'}>${esc(text)}${isLocal ? ' · local test mode' : ''}</div>`;
 }
 
 // ---------- helpers ----------
@@ -103,7 +196,7 @@ function log() {
 
 function homeScreen() {
   return `<h1>Botc Host Bot</h1>
-  <p class="muted">A Storyteller in everyone's pocket. Sit together, keep your phone hidden at night.</p>
+  <p class="muted">A Storyteller in everyone's pocket. Sit together, keep your phone hidden at night. The phone that creates the game is the host and must stay open.</p>
   <div class="panel stack">
     <input id="name" placeholder="Your name" maxlength="20" autocomplete="nickname">
     <button class="primary block" data-action="create">Create a new game</button>
@@ -233,11 +326,14 @@ function render() {
   if (key !== ui.lastPromptKey) { ui.selected = []; ui.lastPromptKey = key; }
   if (view?.phase !== 'day') ui.mode = null;
 
-  if (!view) app.innerHTML = homeScreen();
-  else if (view.phase === 'lobby') app.innerHTML = lobbyScreen();
-  else if (night) app.innerHTML = nightScreen();
-  else if (view.phase === 'day') app.innerHTML = dayScreen();
-  else if (view.phase === 'ended') app.innerHTML = endScreen();
+  let html = '';
+  if (!view) html = saved()?.playerId ? '<p class="center muted" style="margin-top:40vh">Reconnecting to your game…</p>' : homeScreen();
+  else if (view.phase === 'lobby') html = lobbyScreen();
+  else if (night) html = nightScreen();
+  else if (view.phase === 'day') html = dayScreen();
+  else if (view.phase === 'ended') html = endScreen();
+  const leaveBtn = saved()?.room && (view || saved()?.playerId) ? `<button class="small block" data-action="leave" style="margin-top:32px;opacity:.6">${room ? 'End game & stop hosting' : 'Leave game'}</button>` : '';
+  app.innerHTML = statusBar() + html + leaveBtn;
   if (view?.phase !== 'lobby') ui.script = null;
 }
 
@@ -268,8 +364,18 @@ app.addEventListener('click', (e) => {
   const a = el.dataset.action;
   const name = () => document.getElementById('name')?.value;
   switch (a) {
-    case 'create': return send({ t: 'create', name: name() });
-    case 'join': return send({ t: 'join', name: name(), room: document.getElementById('code').value });
+    case 'create': return createGame(name());
+    case 'join': {
+      const code = document.getElementById('code').value.trim().toUpperCase();
+      if (!name()?.trim()) return toast('Enter a name.');
+      if (code.length !== 4) return toast('Enter the 4-letter room code.');
+      save({ room: code, host: false });
+      return connectTo(code, { t: 'join', name: name() });
+    }
+    case 'leave':
+      if (!confirm(room ? 'Leave and END this game for everyone?' : 'Leave this game?')) return;
+      if (!room && conn && view?.phase === 'lobby') send({ t: 'leave' });
+      return leave();
     case 'move': return send({ t: 'move', playerId: el.dataset.id, dir: Number(el.dataset.dir) });
     case 'kick': return send({ t: 'kick', playerId: el.dataset.id });
     case 'start': return send({ t: 'start', script: [...ui.script] });
@@ -295,5 +401,9 @@ app.addEventListener('click', (e) => {
   }
 });
 
-connect();
+// Start: resume whatever this phone was doing.
+const s0 = saved();
+if (s0?.host && s0.playerId) resumeHost(s0);
+else if (s0?.playerId) connectTo(s0.room, { t: 'rejoin', playerId: s0.playerId, token: s0.token }, { quiet: true });
+else save(null);
 render();

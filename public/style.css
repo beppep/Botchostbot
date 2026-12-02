@@ -61,3 +61,5 @@ button.selected { outline: 3px solid var(--accent); background: #3b3420; }
 #toast { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto; background: var(--evil); color: #fff; padding: 12px 14px; border-radius: 12px; box-shadow: 0 6px 24px #0008; }
 .list-item { padding: 8px 0; border-bottom: 1px solid #2c2c40; }
 .list-item:last-child { border-bottom: 0; }
+.status { font-size: .8rem; color: var(--muted); text-align: center; margin-bottom: 6px; }
+.status.warn { color: #ffcf70; }

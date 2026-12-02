@@ -332,6 +332,7 @@ The engine deals characters randomly using the normal team counts (5–15 player
 
 ## 9. Testing a character quickly
 
-1. `npm start`, open `http://localhost:3000` in several browser tabs (use private windows so each tab is a different player).
+1. `npm start`, then open `http://localhost:3000/?local` in several tabs — each tab is a player.
+   (`npm start` also checks every character file and tells you if one is broken.)
 2. Or write a test in `test/` — see `test/engine.test.js` for examples using fixed characters.
 3. If a character crashes, the game does not: the player sees "⚠️ Character error …" in their notes.
