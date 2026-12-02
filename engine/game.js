@@ -1,0 +1,594 @@
+// The game engine. It plays the role of the Storyteller.
+// It knows nothing about specific characters: every character is a plain
+// object (see docs/CHARACTERS.md) whose hooks the engine calls.
+
+import { countsFor, TEAMS, alignmentOfTeam } from './teams.js';
+import { makeContext } from './context.js';
+
+export class GameError extends Error {}
+
+const DUMMY_PROMPT = {
+  type: 'choosePlayers',
+  count: 1,
+  allowSelf: true,
+  allowDead: true,
+  text: 'Choose any player. (Nothing happens — this is just so everyone taps.)',
+};
+
+export class Game {
+  /**
+   * @param {object} o
+   * @param {{id:string,name:string}[]} o.players  in seating order
+   * @param {Record<string, object>} o.characters  all character definitions by id
+   * @param {string[]} [o.script]  ids of the characters that may appear
+   * @param {() => number} [o.rng]
+   * @param {object} [o.options]
+   */
+  constructor({ players, characters, script, rng = Math.random, options = {} }) {
+    this.rng = rng;
+    this.defs = characters;
+    this.script = (script ?? Object.keys(characters)).filter((id) => characters[id]);
+    this.options = { demonBluffCount: 3, ...options };
+    this.players = players.map((p, i) => ({
+      id: p.id,
+      name: p.name,
+      seat: i,
+      character: null, // real character id
+      believes: null, // character id the player thinks they are (drunk-style), or null
+      alignment: null, // 'good' | 'evil'
+      alive: true,
+      ghostVote: true,
+      statuses: [], // { kind, source, expires: 'dawn'|'dusk'|'never', endsOnSourceDeath }
+      used: {}, // ability usage counters
+      data: {}, // free storage for character code
+      inbox: [], // private messages { when, text }
+    }));
+    this.phase = 'setup';
+    this.nightNumber = 0;
+    this.dayNumber = 0;
+    this.publicLog = [];
+    this.bluffs = {}; // playerId -> { character, backup }
+    this.demonBluffs = [];
+    this.night = null;
+    this.day = null;
+    this.winner = null;
+    this.data = {}; // free global storage for character code
+  }
+
+  // ---------- lookups ----------
+
+  player(id) {
+    const p = this.players.find((x) => x.id === id);
+    if (!p) throw new GameError(`Unknown player ${id}`);
+    return p;
+  }
+  def(id) {
+    const d = this.defs[id];
+    if (!d) throw new GameError(`Unknown character ${id}`);
+    return d;
+  }
+  /** The character whose ability a player actually uses (the believed one for drunk-style players). */
+  actingCharacter(p) {
+    return p.believes ?? p.character;
+  }
+  /** The character the player sees on their phone. */
+  shownCharacter(p) {
+    return p.believes ?? p.character;
+  }
+  teamOf(p) {
+    return this.def(p.character).team;
+  }
+  alive() {
+    return this.players.filter((p) => p.alive);
+  }
+  random() {
+    return this.rng();
+  }
+  pick(arr) {
+    if (!arr.length) return undefined;
+    return arr[Math.floor(this.rng() * arr.length)];
+  }
+  shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  when() {
+    return this.phase === 'night' ? `Night ${this.nightNumber}` : `Day ${this.dayNumber}`;
+  }
+
+  // ---------- statuses ----------
+
+  statusActive(s) {
+    if (s.endsOnSourceDeath && s.source) {
+      const src = this.players.find((p) => p.id === s.source);
+      if (src && !src.alive) return false;
+    }
+    return true;
+  }
+  hasStatus(p, kind) {
+    return p.statuses.some((s) => s.kind === kind && this.statusActive(s));
+  }
+  addStatus(p, kind, opts = {}) {
+    p.statuses.push({ kind, source: opts.source ?? null, expires: opts.expires ?? 'never', endsOnSourceDeath: !!opts.endsOnSourceDeath });
+  }
+  removeStatus(p, kind, source) {
+    p.statuses = p.statuses.filter((s) => !(s.kind === kind && (source === undefined || s.source === source)));
+  }
+  expireStatuses(moment) {
+    for (const p of this.players) p.statuses = p.statuses.filter((s) => s.expires !== moment);
+  }
+  /** Drunk, poisoned, or a drunk-style player. Impaired abilities have no effect / give false info. */
+  isImpaired(p) {
+    if (p.believes) return true;
+    return this.hasStatus(p, 'drunk') || this.hasStatus(p, 'poisoned');
+  }
+
+  /** How a player registers to abilities: { character, team, alignment }. */
+  registration(p, viewer = null) {
+    const base = { character: p.character, team: this.teamOf(p), alignment: p.alignment };
+    const hook = this.def(p.character).registration;
+    if (!hook) return base;
+    const over = hook(makeContext(this, p), { viewer }) ?? {};
+    const r = { ...base, ...over };
+    if (over.character && !over.team) r.team = this.def(over.character).team;
+    if (r.team !== base.team && !over.alignment) r.alignment = alignmentOfTeam(r.team);
+    return r;
+  }
+
+  // ---------- messages ----------
+
+  announce(text) {
+    this.publicLog.push({ when: this.when(), text });
+  }
+  tell(p, text) {
+    const msg = { when: this.when(), text };
+    p.inbox.push(msg);
+    if (this.phase === 'night' && this.night) (this.night.messages[p.id] ??= []).push(text);
+  }
+
+  // ---------- setup ----------
+
+  start() {
+    if (this.phase !== 'setup') throw new GameError('Game already started');
+    this.assignCharacters();
+    this.startNight();
+  }
+
+  assignCharacters() {
+    const base = countsFor(this.players.length);
+    const chosen = { townsfolk: [], outsider: [], minion: [], demon: [] };
+    const all = () => TEAMS.flatMap((t) => chosen[t]);
+    const draw = (team) => {
+      const options = this.script.filter((id) => this.def(id).team === team && (this.def(id).unique === false || !all().includes(id)));
+      if (!options.length) throw new GameError(`Not enough ${team} characters in the script for ${this.players.length} players.`);
+      chosen[team].push(this.pick(options));
+    };
+    for (let i = 0; i < base.demon; i++) draw('demon');
+    for (let i = 0; i < base.minion; i++) draw('minion');
+
+    // Let characters change the team counts (e.g. "+2 Outsiders"), then fill up good teams.
+    for (let iter = 0; iter < 10; iter++) {
+      const target = { ...base };
+      for (const id of all()) this.def(id).modifyCounts?.(target, { playerCount: this.players.length });
+      let changed = false;
+      for (const team of ['outsider', 'townsfolk']) {
+        target[team] = Math.max(0, target[team]);
+        while (chosen[team].length < target[team]) { draw(team); changed = true; }
+        while (chosen[team].length > target[team]) {
+          const removable = chosen[team].filter((id) => !this.def(id).modifyCounts);
+          const victim = this.pick(removable.length ? removable : chosen[team]);
+          chosen[team].splice(chosen[team].indexOf(victim), 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    const ids = this.shuffle(all());
+    if (ids.length !== this.players.length) throw new GameError('Team counts do not add up to the number of players.');
+    this.players.forEach((p, i) => {
+      p.character = ids[i];
+      p.alignment = alignmentOfTeam(this.def(ids[i]).team);
+    });
+    for (const p of this.players) this.def(p.character).onSetup?.(makeContext(this, p));
+
+    const inPlay = new Set(this.players.flatMap((p) => [p.character, p.believes].filter(Boolean)));
+    const notInPlay = this.script.filter((id) => ['townsfolk', 'outsider'].includes(this.def(id).team) && !inPlay.has(id));
+    this.demonBluffs = this.shuffle(notInPlay).slice(0, this.options.demonBluffCount);
+  }
+
+  // ---------- night ----------
+
+  nightAbility(def) {
+    return this.nightNumber === 1 ? def.firstNight : def.otherNights;
+  }
+
+  startNight() {
+    this.phase = 'night';
+    this.nightNumber += 1;
+    this.day = null;
+    this.expireStatuses('dusk');
+    this.night = { number: this.nightNumber, stage: null, prompts: {}, answers: {}, acks: {}, deaths: [], messages: {}, followups: [], pendingFollowups: null };
+    this.announce(`Night ${this.nightNumber} falls.`);
+    if (this.nightNumber === 1) {
+      this.night.stage = 'reveal';
+    } else {
+      this.beginChoices();
+    }
+  }
+
+  beginChoices() {
+    const n = this.night;
+    n.stage = 'choices';
+    n.answers = {};
+    n.prompts = {};
+    if (n.pendingFollowups) {
+      for (const f of n.pendingFollowups) n.prompts[f.playerId] = { ...f.prompt, real: true };
+    } else {
+      n.actors = [];
+      for (const p of this.players) {
+        const def = this.def(this.actingCharacter(p));
+        const ab = this.nightAbility(def);
+        if (!ab || (!p.alive && !ab.whileDead)) continue;
+        const ctx = makeContext(this, p, { characterId: def.id });
+        if (ab.condition && !ab.condition(ctx)) continue;
+        n.actors.push({ playerId: p.id, characterId: def.id, order: ab.order ?? 50 });
+        const prompt = typeof ab.prompt === 'function' ? ab.prompt(ctx) : ab.prompt;
+        if (prompt) n.prompts[p.id] = { ...prompt, real: true };
+      }
+    }
+    for (const p of this.players) if (!n.prompts[p.id]) n.prompts[p.id] = { ...DUMMY_PROMPT, real: false };
+  }
+
+  validateChoice(p, prompt, choice) {
+    if (prompt.type === 'choosePlayers') {
+      if (!Array.isArray(choice) || choice.length !== (prompt.count ?? 1)) throw new GameError(`Choose exactly ${prompt.count ?? 1} player(s).`);
+      if (new Set(choice).size !== choice.length) throw new GameError('Choose different players.');
+      for (const id of choice) {
+        const t = this.player(id);
+        if (!prompt.allowSelf && t.id === p.id) throw new GameError('You may not choose yourself.');
+        if (!prompt.allowDead && !t.alive) throw new GameError('You must choose a living player.');
+      }
+    } else if (prompt.type === 'chooseCharacter') {
+      if (!(prompt.options ?? this.script).includes(choice)) throw new GameError('Invalid character.');
+    } else if (prompt.type === 'yesNo') {
+      if (typeof choice !== 'boolean') throw new GameError('Answer yes or no.');
+    } else if (prompt.type === 'chooseOption') {
+      if (!(prompt.options ?? []).includes(choice)) throw new GameError('Invalid option.');
+    }
+  }
+
+  answer(playerId, choice) {
+    const n = this.night;
+    if (this.phase !== 'night' || n.stage !== 'choices') throw new GameError('Nothing to answer right now.');
+    const p = this.player(playerId);
+    if (n.answers[p.id] !== undefined) throw new GameError('Already answered.');
+    this.validateChoice(p, n.prompts[p.id], choice);
+    n.answers[p.id] = choice;
+    if (this.players.every((x) => n.answers[x.id] !== undefined)) this.resolveChoices();
+  }
+
+  ack(playerId) {
+    const n = this.night;
+    if (this.phase !== 'night' || !['reveal', 'results'].includes(n.stage)) throw new GameError('Nothing to confirm right now.');
+    n.acks[this.player(playerId).id] = true;
+    if (!this.players.every((x) => n.acks[x.id])) return;
+    n.acks = {};
+    if (n.stage === 'reveal') this.beginChoices();
+    else this.dawn();
+  }
+
+  runSafely(p, fn) {
+    try {
+      fn();
+    } catch (e) {
+      if (e instanceof GameError) throw e;
+      console.error(e);
+      this.tell(p, `⚠️ Character error (${this.actingCharacter(p)}): ${e.message}`);
+    }
+  }
+
+  resolveChoices() {
+    const n = this.night;
+    if (n.pendingFollowups) {
+      const fs = n.pendingFollowups;
+      n.pendingFollowups = null;
+      for (const f of fs) {
+        const p = this.player(f.playerId);
+        this.runSafely(p, () => f.resolve(makeContext(this, p, { characterId: f.characterId }), n.answers[p.id]));
+      }
+    } else {
+      if (this.nightNumber === 1) this.giveEvilInfo();
+      const actors = [...n.actors].sort((a, b) => a.order - b.order);
+      for (const a of actors) {
+        if (this.winner) break;
+        const p = this.player(a.playerId);
+        const ab = this.nightAbility(this.def(a.characterId));
+        if (!p.alive && !ab.whileDead) continue;
+        const prompt = n.prompts[p.id];
+        const choice = prompt.real ? n.answers[p.id] : null;
+        this.runSafely(p, () => ab.resolve?.(makeContext(this, p, { characterId: a.characterId }), choice));
+      }
+    }
+    if (this.winner) return;
+    if (n.followups.length) {
+      n.pendingFollowups = n.followups;
+      n.followups = [];
+      this.beginChoices();
+    } else {
+      n.stage = 'results';
+      n.acks = {};
+    }
+  }
+
+  giveEvilInfo() {
+    const demons = this.players.filter((p) => this.teamOf(p) === 'demon');
+    const minions = this.players.filter((p) => this.teamOf(p) === 'minion');
+    const names = (ps) => ps.map((p) => p.name).join(', ') || 'nobody';
+    for (const d of demons) {
+      this.tell(d, `Your minions: ${names(minions)}.`);
+      const bluffNames = this.demonBluffs.map((id) => this.def(id).name).join(', ');
+      if (bluffNames) this.tell(d, `These good characters are not in play (safe to bluff): ${bluffNames}.`);
+    }
+    for (const m of minions) {
+      this.tell(m, `Your demon: ${names(demons)}.`);
+      const others = minions.filter((x) => x !== m);
+      if (others.length) this.tell(m, `Your fellow minions: ${names(others)}.`);
+    }
+  }
+
+  dawn() {
+    const deaths = this.night.deaths;
+    this.expireStatuses('dawn');
+    this.phase = 'day';
+    this.dayNumber = this.nightNumber;
+    this.announce(`Day ${this.dayNumber} begins.`);
+    if (deaths.length) for (const id of deaths) this.announce(`${this.player(id).name} died in the night.`);
+    else this.announce('Nobody died in the night.');
+    this.night = null;
+    this.day = { nominators: [], nominees: [], vote: null, block: null, blockVotes: 0 };
+    this.checkWin();
+  }
+
+  // ---------- death ----------
+
+  /** Returns true if the player died. */
+  kill(target, { cause = 'ability', by = null } = {}) {
+    if (!target.alive || this.winner) return false;
+    if (cause === 'demon' && this.hasStatus(target, 'protected')) return false;
+    const def = this.def(target.character);
+    if (def.preventDeath?.(makeContext(this, target), { cause, by })) return false;
+    target.alive = false;
+    if (this.phase === 'night') this.night.deaths.push(target.id);
+    else if (cause !== 'execution') this.announce(`${target.name} dies.`);
+    const acting = this.def(this.actingCharacter(target));
+    this.runSafely(target, () => acting.onDeath?.(makeContext(this, target, { characterId: acting.id }), { cause, by }));
+    this.checkWin();
+    return true;
+  }
+
+  checkWin() {
+    if (this.winner) return;
+    for (const p of this.players) {
+      const r = this.def(p.character).checkWin?.(makeContext(this, p));
+      if (r) return this.endGame(r.winner, r.reason);
+    }
+    const demonAlive = this.players.some((p) => p.alive && this.teamOf(p) === 'demon');
+    if (!demonAlive) return this.endGame('good', 'The Demon is dead.');
+    if (this.alive().length <= 2) return this.endGame('evil', 'Only two players are left alive.');
+  }
+
+  endGame(winner, reason) {
+    if (this.winner) return;
+    this.winner = winner;
+    this.phase = 'ended';
+    this.announce(`${winner === 'good' ? 'Good' : 'Evil'} wins! ${reason ?? ''}`.trim());
+  }
+
+  // ---------- day ----------
+
+  requireDay() {
+    if (this.phase !== 'day') throw new GameError('It is not day.');
+  }
+  threshold() {
+    return Math.ceil(this.alive().length / 2);
+  }
+
+  nominate(nominatorId, nomineeId) {
+    this.requireDay();
+    const d = this.day;
+    if (d.vote) throw new GameError('A vote is already in progress.');
+    const a = this.player(nominatorId);
+    const b = this.player(nomineeId);
+    if (!a.alive) throw new GameError('Dead players cannot nominate.');
+    if (d.nominators.includes(a.id)) throw new GameError('You have already nominated today.');
+    if (d.nominees.includes(b.id)) throw new GameError(`${b.name} has already been nominated today.`);
+    d.nominators.push(a.id);
+    d.nominees.push(b.id);
+    this.announce(`${a.name} nominates ${b.name}.`);
+    const def = this.def(this.actingCharacter(b));
+    let open = true;
+    this.runSafely(b, () => {
+      if (def.onNominated?.(makeContext(this, b, { characterId: def.id }), { nominator: a }) === false) open = false;
+    });
+    if (open && !this.winner && this.phase === 'day') d.vote = { nominator: a.id, nominee: b.id, votes: {} };
+  }
+
+  canVote(p) {
+    return p.alive || p.ghostVote;
+  }
+
+  vote(playerId, yes) {
+    this.requireDay();
+    const v = this.day.vote;
+    if (!v) throw new GameError('There is no vote right now.');
+    const p = this.player(playerId);
+    if (!this.canVote(p)) throw new GameError('You have no vote left.');
+    v.votes[p.id] = !!yes;
+    if (this.players.filter((x) => this.canVote(x)).every((x) => v.votes[x.id] !== undefined)) this.closeVote();
+  }
+
+  closeVote() {
+    this.requireDay();
+    const d = this.day;
+    const v = d.vote;
+    if (!v) throw new GameError('There is no vote right now.');
+    d.vote = null;
+    const yes = this.players.filter((p) => v.votes[p.id] === true && this.canVote(p));
+    for (const p of yes) if (!p.alive) p.ghostVote = false;
+    const nominee = this.player(v.nominee);
+    const count = yes.length;
+    const need = this.threshold();
+    this.announce(`${count} vote(s) to execute ${nominee.name}${count ? ` (${yes.map((p) => p.name).join(', ')})` : ''}. Needed: ${need}.`);
+    if (count < need) return;
+    if (count > d.blockVotes) {
+      d.block = nominee.id;
+      d.blockVotes = count;
+      this.announce(`${nominee.name} is about to be executed.`);
+    } else if (count === d.blockVotes) {
+      d.block = null;
+      this.announce('Tie — nobody is about to be executed.');
+    }
+  }
+
+  endDay() {
+    this.requireDay();
+    if (this.day.vote) this.closeVote();
+    const blockId = this.day.block;
+    if (blockId) {
+      const p = this.player(blockId);
+      this.announce(`${p.name} is executed.`);
+      const def = this.def(this.actingCharacter(p));
+      let handled = false;
+      this.runSafely(p, () => {
+        if (def.onExecuted?.(makeContext(this, p, { characterId: def.id })) === false) handled = true;
+      });
+      if (!handled && p.alive) this.kill(p, { cause: 'execution' });
+      else if (!handled) this.announce(`${p.name} was already dead.`);
+    } else {
+      this.announce('Nobody is executed today.');
+    }
+    if (!this.winner) this.startNight();
+  }
+
+  /** Day abilities that this player can use or claim to use right now. */
+  dayActions(p) {
+    if (this.phase !== 'day') return [];
+    const out = [];
+    const own = this.actingCharacter(p);
+    for (const id of this.script) {
+      const def = this.def(id);
+      const ab = def.day;
+      if (!ab) continue;
+      if (id !== own && !ab.bluffable) continue;
+      if (!p.alive && !ab.whileDead) continue;
+      const key = `day:${id}`;
+      if ((p.used[key] ?? 0) >= (ab.uses ?? Infinity)) continue;
+      out.push({ characterId: id, characterName: def.name, label: ab.label ?? `Use ${def.name} ability`, prompt: ab.prompt ?? null });
+    }
+    return out;
+  }
+
+  useDayAbility(playerId, characterId, choice) {
+    this.requireDay();
+    const p = this.player(playerId);
+    const action = this.dayActions(p).find((a) => a.characterId === characterId);
+    if (!action) throw new GameError('You cannot use that ability now.');
+    const def = this.def(characterId);
+    if (def.day.prompt) this.validateChoice(p, def.day.prompt, choice);
+    const fake = this.actingCharacter(p) !== characterId;
+    p.used[`day:${characterId}`] = (p.used[`day:${characterId}`] ?? 0) + 1;
+    this.runSafely(p, () => def.day.resolve(makeContext(this, p, { characterId, fake }), choice ?? null));
+  }
+
+  // ---------- bluffs ----------
+
+  setBluff(playerId, character, backup = true) {
+    const p = this.player(playerId);
+    if (p.alignment !== 'evil') throw new GameError('Only evil players register bluffs.');
+    if (character && !this.script.includes(character)) throw new GameError('That character is not in the script.');
+    if (!character) delete this.bluffs[p.id];
+    else this.bluffs[p.id] = { character, backup: !!backup };
+  }
+
+  // ---------- views ----------
+
+  charInfo(id) {
+    if (!id) return null;
+    const d = this.def(id);
+    return { id, name: d.name, team: d.team, ability: d.ability ?? '' };
+  }
+
+  viewFor(playerId) {
+    const p = this.player(playerId);
+    const n = this.night;
+    const view = {
+      phase: this.phase,
+      nightNumber: this.nightNumber,
+      dayNumber: this.dayNumber,
+      players: this.players.map((x) => ({ id: x.id, name: x.name, seat: x.seat, alive: x.alive, ghostVote: x.ghostVote })),
+      publicLog: this.publicLog,
+      script: this.script.map((id) => this.charInfo(id)),
+      you: {
+        id: p.id,
+        name: p.name,
+        character: this.charInfo(this.shownCharacter(p)),
+        alignment: p.believes ? alignmentOfTeam(this.def(p.believes).team) : p.alignment,
+        alive: p.alive,
+        ghostVote: p.ghostVote,
+        inbox: p.inbox,
+        bluff: p.alignment === 'evil' ? this.bluffs[p.id] ?? null : undefined,
+      },
+      winner: this.winner,
+    };
+    if (n) {
+      view.night = {
+        stage: n.stage,
+        prompt: n.stage === 'choices' ? stripReal(n.prompts[p.id]) : null,
+        answered: n.stage === 'choices' ? n.answers[p.id] !== undefined : !!n.acks[p.id],
+        waitingFor: n.stage === 'choices'
+          ? this.players.filter((x) => n.answers[x.id] === undefined).length
+          : this.players.filter((x) => !n.acks[x.id]).length,
+        results: n.stage === 'results' ? n.messages[p.id] ?? [] : null,
+      };
+    }
+    if (this.day) {
+      const d = this.day;
+      view.day = {
+        nominators: d.nominators,
+        nominees: d.nominees,
+        block: d.block,
+        blockVotes: d.blockVotes,
+        threshold: this.threshold(),
+        vote: d.vote && {
+          nominator: d.vote.nominator,
+          nominee: d.vote.nominee,
+          voted: Object.keys(d.vote.votes),
+          yourVote: d.vote.votes[p.id] ?? null,
+          canVote: this.canVote(p),
+        },
+        actions: this.dayActions(p),
+      };
+    }
+    if (this.phase === 'ended') {
+      view.grimoire = this.players.map((x) => ({
+        name: x.name,
+        character: this.def(x.character).name,
+        believes: x.believes ? this.def(x.believes).name : null,
+        alignment: x.alignment,
+        alive: x.alive,
+      }));
+    }
+    return view;
+  }
+}
+
+function stripReal(prompt) {
+  if (!prompt) return null;
+  const { real, ...rest } = prompt; // never tell the client whether its prompt is real
+  return rest;
+}

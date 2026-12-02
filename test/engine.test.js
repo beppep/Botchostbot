@@ -1,0 +1,200 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Game } from '../engine/game.js';
+import { loadCharacters } from '../characters/index.js';
+import { pairInfo } from '../engine/helpers.js';
+
+const examples = await loadCharacters();
+
+// Deterministic random numbers.
+function seeded(seed = 1) {
+  return () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+}
+const names = (n) => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `P${i}` }));
+
+/** Make a game with fixed characters instead of random ones. */
+function fixedGame(chars, extra = {}, defs = examples) {
+  const g = new Game({ players: names(chars.length), characters: defs, rng: seeded(7), ...extra });
+  g.assignCharacters = function () {
+    this.players.forEach((p, i) => {
+      p.character = chars[i];
+      p.alignment = ['minion', 'demon'].includes(defs[chars[i]].team) ? 'evil' : 'good';
+    });
+    for (const p of this.players) this.def(p.character).onSetup?.(makeCtxFor(this, p));
+  };
+  return g;
+}
+import { makeContext as makeCtxFor } from '../engine/context.js';
+
+/** Everyone answers their prompt (dummies pick themselves) using `choices[playerId]`. */
+function playChoices(g, choices = {}) {
+  for (const p of g.players) {
+    if (g.phase !== 'night' || g.night.stage !== 'choices') return;
+    if (g.night.answers[p.id] !== undefined) continue;
+    const pr = g.night.prompts[p.id];
+    let c = choices[p.id];
+    if (c === undefined) c = pr.type === 'choosePlayers' ? [pr.allowSelf ? p.id : g.players.find((x) => x !== p && (pr.allowDead || x.alive)).id] : true;
+    g.answer(p.id, c);
+  }
+}
+const ackAll = (g) => { for (const p of g.players) if (g.phase === 'night') g.ack(p.id); };
+
+test('random setup fills teams from the script', () => {
+  for (let n = 5; n <= 8; n++) {
+    const g = new Game({ players: names(n), characters: examples, rng: seeded(n) });
+    g.start();
+    const teams = g.players.map((p) => g.teamOf(p));
+    assert.equal(teams.filter((t) => t === 'demon').length, 1);
+    assert.ok(teams.filter((t) => t === 'minion').length >= 1);
+    assert.equal(g.phase, 'night');
+    assert.equal(g.night.stage, 'reveal');
+    assert.ok(g.demonBluffs.length <= 3);
+  }
+});
+
+test('a full night: everyone gets a prompt, poison stops a kill-protect, demon kills', () => {
+  // p0 Shade, p1 Venomist, p2 Guard, p3 Witness, p4 Villager
+  const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
+  g.start();
+  ackAll(g);
+  assert.equal(g.night.stage, 'choices');
+  assert.equal(Object.keys(g.night.prompts).length, 5, 'every player has a prompt');
+  assert.equal(g.night.prompts.p0.real, false, 'demon does not act night 1');
+  assert.equal(g.night.prompts.p1.real, true);
+  playChoices(g, { p1: ['p4'] });
+  assert.equal(g.night.stage, 'results');
+  assert.match(g.night.messages.p0.join(' '), /minions: P1/);
+  assert.match(g.night.messages.p1.join(' '), /demon: P0/);
+  assert.match(g.night.messages.p3.join(' '), /One of .* is the /);
+  ackAll(g);
+  assert.equal(g.phase, 'day');
+  assert.ok(g.hasStatus(g.player('p4'), 'poisoned'));
+  g.endDay();
+  assert.equal(g.phase, 'night');
+  assert.ok(!g.hasStatus(g.player('p4'), 'poisoned'), 'poison wears off at dusk');
+
+  // Night 2: Venomist poisons the Guard, Guard protects P3, Shade attacks P3 -> P3 dies (guard poisoned)
+  playChoices(g, { p1: ['p2'], p2: ['p3'], p0: ['p3'] });
+  ackAll(g);
+  assert.equal(g.player('p3').alive, false);
+  assert.match(g.publicLog.at(-1).text, /P3 died/);
+});
+
+test('protection works when not poisoned', () => {
+  const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
+  g.start();
+  ackAll(g); playChoices(g, { p1: ['p1'] }); ackAll(g);
+  g.endDay();
+  playChoices(g, { p1: ['p1'], p2: ['p3'], p0: ['p3'] });
+  ackAll(g);
+  assert.equal(g.player('p3').alive, true);
+  assert.match(g.publicLog.at(-1).text, /Nobody died/);
+});
+
+test('voting: threshold, ties, ghost votes, execution of demon wins', () => {
+  const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
+  g.start(); ackAll(g); playChoices(g); ackAll(g);
+  assert.equal(g.day.vote, null);
+  g.nominate('p2', 'p4');
+  for (const id of ['p0', 'p1', 'p2']) g.vote(id, true);
+  g.vote('p3', false); g.vote('p4', false); // auto-closes when everyone voted
+  assert.equal(g.day.block, 'p4');
+  g.nominate('p3', 'p1');
+  for (const id of ['p2', 'p3', 'p4']) g.vote(id, true);
+  g.vote('p0', false); g.vote('p1', false);
+  assert.equal(g.day.block, null, 'tie clears the block');
+  assert.throws(() => g.nominate('p2', 'p0'), /already nominated/);
+  g.nominate('p4', 'p0');
+  for (const id of ['p2', 'p3', 'p4', 'p1']) g.vote(id, true);
+  g.vote('p0', false);
+  assert.equal(g.day.block, 'p0');
+  g.endDay();
+  assert.equal(g.winner, 'good');
+  assert.equal(g.phase, 'ended');
+});
+
+test('Hunter: real use kills the demon, bluffing does nothing, one use only', () => {
+  const g = fixedGame(['shade', 'venomist', 'hunter', 'witness', 'villager'], { script: Object.keys(examples) });
+  g.start(); ackAll(g); playChoices(g); ackAll(g);
+  // Venomist bluffs as Hunter
+  assert.ok(g.dayActions(g.player('p1')).some((a) => a.characterId === 'hunter'));
+  g.useDayAbility('p1', 'hunter', ['p0']);
+  assert.equal(g.player('p0').alive, true);
+  assert.match(g.publicLog.at(-1).text, /Nothing happens/);
+  g.useDayAbility('p2', 'hunter', ['p0']);
+  assert.equal(g.player('p0').alive, false);
+  assert.equal(g.winner, 'good');
+});
+
+test('drunk false info backs up an evil bluff', () => {
+  // Custom test characters: a drunk-style outsider and a pair-info townsfolk looking for minions.
+  const defs = {
+    ...examples,
+    seer: { id: 'seer', name: 'Seer', team: 'townsfolk', firstNight: { order: 40, resolve: (ctx) => pairInfo(ctx, { team: 'townsfolk' }) } },
+    sleepwalker: {
+      id: 'sleepwalker', name: 'Sleepwalker', team: 'outsider',
+      onSetup(ctx) { ctx.makeBelieve(ctx.me, 'seer'); },
+    },
+  };
+  const g = fixedGame(['shade', 'venomist', 'sleepwalker', 'villager', 'villager'], { characters: defs, script: Object.keys(defs) }, defs);
+  g.start();
+  const drunk = g.player('p2');
+  assert.equal(g.viewFor('p2').you.character.name, 'Seer', 'drunk sees the believed character');
+  g.setBluff('p1', 'hunter', true);
+  ackAll(g); playChoices(g);
+  assert.match(g.night.messages.p2.join(' '), /P1 .*Hunter|Hunter/);
+  assert.match(g.night.messages.p2.join(' '), /P1/);
+  assert.match(g.night.messages.p2.join(' '), /is the Hunter/);
+});
+
+test('death trigger can ask an extra question at night (everyone taps again)', () => {
+  const defs = {
+    ...examples,
+    raven: {
+      id: 'raven', name: 'Raven', team: 'townsfolk',
+      onDeath(ctx, { cause }) {
+        if (ctx.phase !== 'night') return;
+        ctx.ask({ type: 'choosePlayers', count: 1, allowSelf: true, allowDead: true, text: 'Pick someone' }, (c, [id]) => c.tell(`${c.name(id)} is the ${c.characterName(c.trueCharacter(id))}.`));
+      },
+    },
+  };
+  const g = fixedGame(['shade', 'venomist', 'raven', 'villager', 'villager'], { characters: defs }, defs);
+  g.start(); ackAll(g); playChoices(g); ackAll(g); g.endDay();
+  playChoices(g, { p0: ['p2'], p1: ['p1'] });
+  assert.equal(g.night.stage, 'choices', 'a second round of choices');
+  assert.equal(g.night.prompts.p2.real, true);
+  assert.equal(g.night.prompts.p3.real, false);
+  playChoices(g, { p2: ['p0'] });
+  assert.equal(g.night.stage, 'results');
+  assert.match(g.night.messages.p2.join(' '), /P0 is the Shade/);
+});
+
+test('views never leak other characters', () => {
+  const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
+  g.start();
+  const json = JSON.stringify(g.viewFor('p4'));
+  assert.ok(!json.includes('"shade"') || !json.includes('p0","name":"P0","seat":0,"character'));
+  for (const p of g.viewFor('p4').players) assert.equal(p.character, undefined);
+  assert.equal(g.viewFor('p4').you.bluff, undefined);
+});
+
+test('recipe: demon kills itself, a minion becomes the demon', () => {
+  const defs = {
+    ...examples,
+    phoenix: {
+      id: 'phoenix', name: 'Phoenix', team: 'demon',
+      otherNights: { order: 20, prompt: { type: 'choosePlayers', count: 1, allowSelf: true, allowDead: true }, resolve(ctx, [id]) { ctx.kill(id, { cause: 'demon' }); } },
+      onDeath(ctx, { cause, by }) {
+        if (cause !== 'demon' || by !== ctx.me.id) return;
+        const heir = ctx.pick(ctx.alivePlayers().filter((p) => ctx.teamOf(p) === 'minion'));
+        if (heir) ctx.changeCharacter(heir, ctx.characterId);
+      },
+    },
+  };
+  const g = fixedGame(['phoenix', 'venomist', 'guard', 'villager', 'villager'], { characters: defs }, defs);
+  g.start(); ackAll(g); playChoices(g, { p1: ['p1'] }); ackAll(g); g.endDay();
+  playChoices(g, { p0: ['p0'], p1: ['p1'], p2: ['p2'] });
+  assert.equal(g.winner, null);
+  assert.equal(g.player('p1').character, 'phoenix');
+  assert.match(g.night.messages.p1.join(' '), /You are now the Phoenix/);
+});

@@ -1,0 +1,15 @@
+{
+  "name": "botchostbot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A phone-based Storyteller for in-person social deduction games.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
