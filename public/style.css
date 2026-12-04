@@ -63,3 +63,20 @@ button.selected { outline: 3px solid var(--accent); background: #3b3420; }
 .list-item:last-child { border-bottom: 0; }
 .status { font-size: .8rem; color: var(--muted); text-align: center; margin-bottom: 6px; }
 .status.warn { color: #ffcf70; }
+
+/* ---- seating circle ---- */
+.circle { position: relative; width: 100%; max-width: 440px; aspect-ratio: 1; margin: 8px auto 12px; container-type: inline-size; }
+.circle::before { content: ''; position: absolute; inset: 10%; border-radius: 50%; border: 2px dashed #34344c; }
+.seat { position: absolute; transform: translate(-50%, -50%); width: var(--seat); aspect-ratio: 1; border-radius: 50%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2px; min-height: 0;
+  background: var(--panel-2); border: 2px solid #3a3a52; color: var(--text); text-align: center; overflow: hidden; }
+.seat-name { font-size: clamp(9px, calc(var(--seat) * 0.16), 14px); line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; word-break: break-word; }
+.seat-marks { font-size: clamp(9px, calc(var(--seat) * 0.15), 14px); line-height: 1; }
+.seat.me { border-color: var(--accent); }
+.seat.dead { background: #18181f; color: var(--dead); }
+.seat.dead .seat-name { text-decoration: line-through; }
+.seat.block { border-color: var(--evil); }
+.seat.nominee { box-shadow: 0 0 0 3px var(--accent); }
+button.seat.selected { outline: none; background: #3b3420; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
+button.seat:disabled { opacity: .35; }
+.circle-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 50%; text-align: center; font-size: .9rem; }

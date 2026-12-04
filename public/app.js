@@ -155,13 +155,39 @@ function characterCard(c, alignment) {
   </div>`;
 }
 
-function playerPicker(prompt) {
+/**
+ * The players around the table, in seat order (clockwise, seat 1 at the top).
+ * pick: a prompt → seats become buttons to choose from.
+ * center: HTML shown in the middle of the circle.
+ */
+function seatCircle({ pick = null, center = '' } = {}) {
   const me = view.you.id;
-  return `<div class="players">${view.players.map((p) => {
-    const disabled = (!prompt.allowSelf && p.id === me) || (!prompt.allowDead && !p.alive);
-    const sel = ui.selected.includes(p.id);
-    return `<button data-pick="${p.id}" class="${sel ? 'selected' : ''} ${p.alive ? '' : 'player dead'}" ${disabled ? 'disabled' : ''}>${esc(p.name)}${p.id === me ? ' (you)' : ''}</button>`;
-  }).join('')}</div>`;
+  const n = view.players.length;
+  const d = view.day;
+  const size = Math.min(22, 200 / n); // token width in % of the circle
+  const seats = view.players.map((p, i) => {
+    const angle = (i / n) * 2 * Math.PI - Math.PI / 2;
+    const pos = `left:${50 + 40 * Math.cos(angle)}%;top:${50 + 40 * Math.sin(angle)}%`;
+    const classes = ['seat', p.alive ? '' : 'dead', p.id === me ? 'me' : ''];
+    const marks = [];
+    if (!p.alive) marks.push(p.ghostVote ? '👻' : '☠️');
+    if (d?.block === p.id) { classes.push('block'); marks.push('⚖️'); }
+    if (d?.vote?.nominee === p.id) classes.push('nominee');
+    if (d?.vote && d.vote.voted.includes(p.id)) marks.push('✋');
+    const label = `<span class="seat-name">${esc(p.name)}</span>${marks.length ? `<span class="seat-marks">${marks.join('')}</span>` : ''}`;
+    if (pick) {
+      const disabled = (!pick.allowSelf && p.id === me) || (!pick.allowDead && !p.alive);
+      if (ui.selected.includes(p.id)) classes.push('selected');
+      return `<button data-pick="${p.id}" class="${classes.join(' ')}" style="${pos}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+    }
+    return `<div class="${classes.join(' ')}" style="${pos}">${label}</div>`;
+  }).join('');
+  return `<div class="circle" style="--seat:${size}cqw">${seats}<div class="circle-center">${center}</div></div>`;
+}
+
+function playerPicker(prompt) {
+  const n = prompt.count ?? 1;
+  return seatCircle({ pick: prompt, center: `<span class="muted small">Tap ${n === 1 ? 'a player' : `${n} players`}</span>` });
 }
 
 function promptUI(prompt, submitAction) {
@@ -274,8 +300,9 @@ function townTab() {
     </div>`;
   }
   const blockHtml = d.block ? `<p>⚖️ About to be executed: <b>${pname(d.block)}</b> (${d.blockVotes} votes)</p>` : '<p class="muted">Nobody is about to be executed.</p>';
-  const players = `<div class="players">${view.players.map((p) => `<div class="panel player ${p.alive ? '' : 'dead'}" style="margin:0;padding:10px">${esc(p.name)}${p.alive ? '' : (p.ghostVote ? ' 👻' : ' ☠️')}${d.nominees.includes(p.id) ? ' <span class="badge">nominated</span>' : ''}</div>`).join('')}</div>`;
-  return `${voteBlock()}${actionHtml}<div class="panel">${blockHtml}</div>${players}<h2>What happened</h2>${log()}`;
+  const alive = view.players.filter((p) => p.alive).length;
+  const circle = ui.mode ? '' : seatCircle({ center: `<b>Day ${view.dayNumber}</b><br><span class="small muted">${alive} alive · ${d.threshold} votes to execute</span>` });
+  return `${circle}${voteBlock()}${actionHtml}<div class="panel">${blockHtml}</div><h2>What happened</h2>${log()}`;
 }
 
 function meTab() {
