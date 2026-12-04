@@ -28,10 +28,12 @@ import { makeContext as makeCtxFor } from '../engine/context.js';
 
 /** Everyone answers their prompt (dummies pick themselves) using `choices[playerId]`. */
 function playChoices(g, choices = {}) {
+  if (g.phase !== 'night' || g.night.stage !== 'choices') return;
+  const round = g.night.prompts; // only this round, not follow-up questions it triggers
   for (const p of g.players) {
-    if (g.phase !== 'night' || g.night.stage !== 'choices') return;
-    if (g.night.answers[p.id] !== undefined) continue;
-    const pr = g.night.prompts[p.id];
+    if (g.night?.prompts !== round) return;
+    const pr = round[p.id];
+    if (!pr || g.night.answers[p.id] !== undefined) continue;
     let c = choices[p.id];
     if (c === undefined) c = pr.type === 'choosePlayers' ? [pr.allowSelf ? p.id : g.players.find((x) => x !== p && (pr.allowDead || x.alive)).id] : true;
     g.answer(p.id, c);
@@ -52,15 +54,14 @@ test('random setup fills teams from the script', () => {
   }
 });
 
-test('a full night: everyone gets a prompt, poison stops a kill-protect, demon kills', () => {
+test('a full night: poison stops a protect, demon kills', () => {
   // p0 Shade, p1 Venomist, p2 Guard, p3 Witness, p4 Villager
   const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
   g.start();
   ackAll(g);
   assert.equal(g.night.stage, 'choices');
-  assert.equal(Object.keys(g.night.prompts).length, 5, 'every player has a prompt');
-  assert.equal(g.night.prompts.p0.real, false, 'demon does not act night 1');
-  assert.equal(g.night.prompts.p1.real, true);
+  assert.equal(g.night.prompts.p0, undefined, 'demon does not act night 1');
+  assert.ok(g.night.prompts.p1, 'venomist is asked');
   playChoices(g, { p1: ['p4'] });
   assert.equal(g.night.stage, 'results');
   assert.match(g.night.messages.p0.join(' '), /minions: P1/);
@@ -147,7 +148,7 @@ test('drunk false info backs up an evil bluff', () => {
   assert.match(g.night.messages.p2.join(' '), /is the Hunter/);
 });
 
-test('death trigger can ask an extra question at night (everyone taps again)', () => {
+test('death trigger can ask an extra question at night', () => {
   const defs = {
     ...examples,
     raven: {
@@ -162,8 +163,8 @@ test('death trigger can ask an extra question at night (everyone taps again)', (
   g.start(); ackAll(g); playChoices(g); ackAll(g); g.endDay();
   playChoices(g, { p0: ['p2'], p1: ['p1'] });
   assert.equal(g.night.stage, 'choices', 'a second round of choices');
-  assert.equal(g.night.prompts.p2.real, true);
-  assert.equal(g.night.prompts.p3.real, false);
+  assert.ok(g.night.prompts.p2);
+  assert.equal(g.night.prompts.p3, undefined);
   playChoices(g, { p2: ['p0'] });
   assert.equal(g.night.stage, 'results');
   assert.match(g.night.messages.p2.join(' '), /P0 is the Shade/);

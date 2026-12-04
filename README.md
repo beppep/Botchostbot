@@ -6,8 +6,8 @@ A Storyteller in everyone's pocket, for in-person social deduction games
 Everyone sits together and talks as usual. The phones do the Storyteller's job:
 
 * **Secret characters** on each player's phone.
-* **The night**: everyone looks at their own phone and *everyone taps something*, every night,
-  so nobody can tell who has a real ability. Results are shown when everyone is done.
+* **The night**: everyone closes their eyes and looks at their own phone. Players with a night
+  ability choose on their phone; results are shown to everyone at the same time when all are done.
 * **The automatic Storyteller**: night order, poison, drunkenness, protection, misregistration,
   deaths, and false info for drunk/poisoned players.
 * **Evil bluffs**: evil players can tell the app which character they're claiming.

@@ -69,8 +69,7 @@ export default {
 };
 ```
 
-* **Everyone taps every night.** Players without a real `prompt` get a fake one, so nobody can tell who's acting.
-* `prompt` can be left out: the player gets a fake prompt, and `resolve(ctx, null)` still runs (good for "you learn…" abilities).
+* `prompt` can be left out: the player isn't asked anything, and `resolve(ctx, null)` still runs (good for "you learn…" abilities).
 * `prompt` can also be a function `(ctx) => prompt | null`, e.g. to only ask once.
 * `condition(ctx)` (optional): return `false` to skip this player tonight.
 * `whileDead: true` lets dead players use it.
@@ -169,7 +168,7 @@ When someone bluffs, `ctx.fake` and `ctx.impaired` are `true`, so effects do not
 |---|---|
 | `ctx.tell(text, to = me)` | private message (shown at the end of the night, saved in "My notes") |
 | `ctx.announce(text)` | public message on every phone |
-| `ctx.ask(prompt, (ctx, answer) => …)` | at night: ask an extra question (everyone taps another round) — e.g. when killed at night |
+| `ctx.ask(prompt, (ctx, answer) => …)` | at night: ask an extra question (an extra round before results) — e.g. when killed at night |
 
 **Being drunk or poisoned**
 

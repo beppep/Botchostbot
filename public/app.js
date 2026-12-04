@@ -231,9 +231,9 @@ function nightScreen() {
   if (n.stage === 'reveal') {
     body = n.answered
       ? `<p class="center muted">Waiting for ${n.waitingFor} player(s)…</p>`
-      : `${characterCard(you.character, you.alignment)}<p class="muted center">Memorise this, then close your eyes. Everyone taps the button below at the same time.</p><button class="primary block" data-action="ack">I'm ready</button>`;
+      : `${characterCard(you.character, you.alignment)}<p class="muted center">Memorise this, then tap the button and close your eyes.</p><button class="primary block" data-action="ack">I'm ready</button>`;
   } else if (n.stage === 'choices') {
-    body = n.answered ? `<p class="center muted">Done. Eyes closed. Waiting for ${n.waitingFor} player(s)…</p>` : promptUI(n.prompt, 'answer');
+    body = n.answered ? `<p class="center muted">Eyes closed. Waiting for ${n.waitingFor} player(s)…</p>` : promptUI(n.prompt, 'answer');
   } else if (n.stage === 'results') {
     body = n.answered
       ? `<p class="center muted">Waiting for ${n.waitingFor} player(s)…</p>`

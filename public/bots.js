@@ -49,7 +49,7 @@ export function botStep(game, botIds, rnd = Math.random) {
     if (game.phase === 'night') {
       const n = game.night;
       if (['reveal', 'results'].includes(n.stage) && !n.acks[id]) act(() => game.ack(id));
-      else if (n.stage === 'choices' && n.answers[id] === undefined) act(() => game.answer(id, answerFor(game, me, n.prompts[id], rnd)));
+      else if (n.stage === 'choices' && n.prompts[id] && n.answers[id] === undefined) act(() => game.answer(id, answerFor(game, me, n.prompts[id], rnd)));
     } else if (game.phase === 'day') {
       if (me.alignment === 'evil' && !game.bluffs[id]) {
         const good = game.script.filter((c) => ['townsfolk', 'outsider'].includes(game.def(c).team));

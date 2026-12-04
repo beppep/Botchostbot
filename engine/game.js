@@ -7,14 +7,6 @@ import { makeContext } from './context.js';
 
 export class GameError extends Error {}
 
-const DUMMY_PROMPT = {
-  type: 'choosePlayers',
-  count: 1,
-  allowSelf: true,
-  allowDead: true,
-  text: 'Choose any player. (Nothing happens — this is just so everyone taps.)',
-};
-
 export class Game {
   /**
    * @param {object} o
@@ -228,7 +220,7 @@ export class Game {
     n.prompts = {};
     n.inFollowup = !!n.pendingFollowups;
     if (n.pendingFollowups) {
-      for (const f of n.pendingFollowups) n.prompts[f.playerId] = { ...f.prompt, real: true };
+      for (const f of n.pendingFollowups) n.prompts[f.playerId] = f.prompt;
     } else {
       n.actors = [];
       for (const p of this.players) {
@@ -239,10 +231,17 @@ export class Game {
         if (ab.condition && !ab.condition(ctx)) continue;
         n.actors.push({ playerId: p.id, characterId: def.id, order: ab.order ?? 50 });
         const prompt = typeof ab.prompt === 'function' ? ab.prompt(ctx) : ab.prompt;
-        if (prompt) n.prompts[p.id] = { ...prompt, real: true };
+        if (prompt) n.prompts[p.id] = prompt;
       }
     }
-    for (const p of this.players) if (!n.prompts[p.id]) n.prompts[p.id] = { ...DUMMY_PROMPT, real: false };
+    // Nobody has anything to choose: resolve straight away.
+    if (!Object.keys(n.prompts).length) this.resolveChoices();
+  }
+
+  /** Players who still have to answer this round. */
+  waitingForAnswers() {
+    const n = this.night;
+    return Object.keys(n.prompts).filter((id) => n.answers[id] === undefined);
   }
 
   validateChoice(p, prompt, choice) {
@@ -267,10 +266,11 @@ export class Game {
     const n = this.night;
     if (this.phase !== 'night' || n.stage !== 'choices') throw new GameError('Nothing to answer right now.');
     const p = this.player(playerId);
+    if (!n.prompts[p.id]) throw new GameError('You have nothing to choose tonight.');
     if (n.answers[p.id] !== undefined) throw new GameError('Already answered.');
     this.validateChoice(p, n.prompts[p.id], choice);
     n.answers[p.id] = choice;
-    if (this.players.every((x) => n.answers[x.id] !== undefined)) this.resolveChoices();
+    if (!this.waitingForAnswers().length) this.resolveChoices();
   }
 
   ack(playerId) {
@@ -311,8 +311,7 @@ export class Game {
         const p = this.player(a.playerId);
         const ab = this.nightAbility(this.def(a.characterId));
         if (!p.alive && !ab.whileDead) continue;
-        const prompt = n.prompts[p.id];
-        const choice = prompt.real ? n.answers[p.id] : null;
+        const choice = n.answers[p.id] ?? null;
         this.runSafely(p, () => ab.resolve?.(makeContext(this, p, { characterId: a.characterId }), choice));
       }
     }
@@ -566,11 +565,9 @@ export class Game {
     if (n) {
       view.night = {
         stage: n.stage,
-        prompt: n.stage === 'choices' ? stripReal(n.prompts[p.id]) : null,
-        answered: n.stage === 'choices' ? n.answers[p.id] !== undefined : !!n.acks[p.id],
-        waitingFor: n.stage === 'choices'
-          ? this.players.filter((x) => n.answers[x.id] === undefined).length
-          : this.players.filter((x) => !n.acks[x.id]).length,
+        prompt: n.stage === 'choices' ? n.prompts[p.id] ?? null : null,
+        answered: n.stage === 'choices' ? !n.prompts[p.id] || n.answers[p.id] !== undefined : !!n.acks[p.id],
+        waitingFor: n.stage === 'choices' ? this.waitingForAnswers().length : this.players.filter((x) => !n.acks[x.id]).length,
         results: n.stage === 'results' ? n.messages[p.id] ?? [] : null,
       };
     }
@@ -603,10 +600,4 @@ export class Game {
     }
     return view;
   }
-}
-
-function stripReal(prompt) {
-  if (!prompt) return null;
-  const { real, ...rest } = prompt; // never tell the client whether its prompt is real
-  return rest;
 }
