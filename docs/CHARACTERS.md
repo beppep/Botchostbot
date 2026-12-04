@@ -4,7 +4,7 @@ Every character is **one small file** in the `characters/` folder.
 Add a file and it shows up in the app; delete a file and it's gone.
 You never have to touch the engine.
 
-The examples in `characters/` (Witness, Lookout, Guard, Hunter, Villager, Outcast, Venomist, Shade)
+The examples in `characters/` (Witness, Lookout, Guard, Slayer, Villager, Outcast, Venomist, Shade)
 are just there to show how things work. Replace them with your own.
 
 ---

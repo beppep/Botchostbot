@@ -118,15 +118,15 @@ test('voting: threshold, ties, ghost votes, execution of demon wins', () => {
   assert.equal(g.phase, 'ended');
 });
 
-test('Hunter: real use kills the demon, bluffing does nothing, one use only', () => {
-  const g = fixedGame(['shade', 'venomist', 'hunter', 'witness', 'villager'], { script: Object.keys(examples) });
+test('Slayer: real use kills the demon, bluffing does nothing, one use only', () => {
+  const g = fixedGame(['shade', 'venomist', 'slayer', 'witness', 'villager'], { script: Object.keys(examples) });
   g.start(); ackAll(g); playChoices(g); ackAll(g);
-  // Venomist bluffs as Hunter
-  assert.ok(g.dayActions(g.player('p1')).some((a) => a.characterId === 'hunter'));
-  g.useDayAbility('p1', 'hunter', ['p0']);
+  // Venomist bluffs as Slayer
+  assert.ok(g.dayActions(g.player('p1')).some((a) => a.characterId === 'slayer'));
+  g.useDayAbility('p1', 'slayer', ['p0']);
   assert.equal(g.player('p0').alive, true);
   assert.match(g.publicLog.at(-1).text, /Nothing happens/);
-  g.useDayAbility('p2', 'hunter', ['p0']);
+  g.useDayAbility('p2', 'slayer', ['p0']);
   assert.equal(g.player('p0').alive, false);
   assert.equal(g.winner, 'good');
 });
@@ -145,11 +145,11 @@ test('drunk false info backs up an evil bluff', () => {
   g.start();
   const drunk = g.player('p2');
   assert.equal(g.viewFor('p2').you.character.name, 'Seer', 'drunk sees the believed character');
-  g.setBluff('p1', 'hunter', true);
+  g.setBluff('p1', 'slayer', true);
   ackAll(g); playChoices(g);
-  assert.match(g.night.messages.p2.join(' '), /P1 .*Hunter|Hunter/);
+  assert.match(g.night.messages.p2.join(' '), /P1 .*Slayer|Slayer/);
   assert.match(g.night.messages.p2.join(' '), /P1/);
-  assert.match(g.night.messages.p2.join(' '), /is the Hunter/);
+  assert.match(g.night.messages.p2.join(' '), /is the Slayer/);
 });
 
 test('death trigger can ask an extra question at night', () => {
