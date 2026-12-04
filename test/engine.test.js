@@ -220,3 +220,18 @@ test('the night runs in order: a player killed before their turn is not asked', 
   assert.deepEqual(asked, ['p1', 'p0'], 'Venomist, then Shade; the dead Lookout is skipped');
   assert.equal(g.player('p2').alive, false);
 });
+
+test('a player nominates at most once a day, and is nominated at most once a day', () => {
+  const g = fixedGame(['shade', 'venomist', 'guard', 'witness', 'villager']);
+  g.start(); ackAll(g); playChoices(g); ackAll(g);
+  g.nominate('p2', 'p3');
+  g.closeVote();
+  assert.throws(() => g.nominate('p2', 'p4'), /already nominated today/);
+  assert.throws(() => g.nominate('p4', 'p3'), /already been nominated today/);
+  g.nominate('p4', 'p2'); // the nominator may still be nominated
+  g.closeVote();
+  g.endDay();
+  playChoices(g, { p0: ['p4'], p1: ['p1'], p2: ['p3'] }); ackAll(g);
+  assert.equal(g.phase, 'day');
+  assert.doesNotThrow(() => g.nominate('p2', 'p3'), 'new day, new nominations');
+});

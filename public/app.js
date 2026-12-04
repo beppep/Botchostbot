@@ -176,7 +176,7 @@ function seatCircle({ pick = null, center = '' } = {}) {
     if (d?.vote && d.vote.voted.includes(p.id)) marks.push('✋');
     const label = `<span class="seat-name">${esc(p.name)}</span>${marks.length ? `<span class="seat-marks">${marks.join('')}</span>` : ''}`;
     if (pick) {
-      const disabled = (!pick.allowSelf && p.id === me) || (!pick.allowDead && !p.alive);
+      const disabled = (!pick.allowSelf && p.id === me) || (!pick.allowDead && !p.alive) || pick.exclude?.includes(p.id);
       if (ui.selected.includes(p.id)) classes.push('selected');
       return `<button data-pick="${p.id}" class="${classes.join(' ')}" style="${pos}" ${disabled ? 'disabled' : ''}>${label}</button>`;
     }
@@ -286,7 +286,7 @@ function townTab() {
   const you = view.you;
   let actionHtml = '';
   if (ui.mode === 'nominate') {
-    actionHtml = `<div class="panel"><p class="big">Who do you nominate?</p>${playerPicker({ allowSelf: true, allowDead: true })}
+    actionHtml = `<div class="panel"><p class="big">Who do you nominate?</p>${playerPicker({ allowSelf: true, allowDead: true, exclude: d.nominees })}<p class="small muted center">Players already nominated today are greyed out.</p>}
       <div class="row"><button class="primary grow" data-action="doNominate" ${ui.selected.length === 1 ? '' : 'disabled'}>Nominate</button><button data-action="cancel">Cancel</button></div></div>`;
   } else if (ui.mode?.ability) {
     const a = d.actions.find((x) => x.characterId === ui.mode.ability);

@@ -185,7 +185,9 @@ export function botStep(game, botIds, rnd = Math.random, now = Date.now()) {
   if (!target) return { acted: false, wakeIn: null };
   mem.nominations[key] = done + 1;
   mem.nextNominationAt = now + 12000;
-  game.say(nominator.id, pick([`I nominate ${target.name}.`, `${target.name}, I don't trust you. Nominating.`, `Let's hear from ${target.name} — I nominate them.`], rnd));
-  act(() => game.nominate(nominator.id, target.id));
+  act(() => {
+    game.nominate(nominator.id, target.id); // throws (and says nothing) if not allowed
+    game.say(nominator.id, pick([`I nominate ${target.name}.`, `${target.name}, I don't trust you. Nominating.`, `Let's hear from ${target.name} — I nominate them.`], rnd));
+  });
   return { acted: true, wakeIn: null };
 }
