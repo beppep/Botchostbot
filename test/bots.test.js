@@ -57,5 +57,32 @@ test('bots claim their character in the chat, evil bots claim their bluff, and b
     else assert.equal(claimed, g.def(g.shownCharacter(p)).name, 'good claims (believed) character');
     if (p.alignment === 'evil') assert.notEqual(g.def(g.bluffs[p.id].character).team, 'demon');
   }
-  assert.ok(g.day.nominators.length >= 1, 'a bot nominated');
+});
+
+test('bots nominate only when angry: a false claim of my character makes me nominate the liar', () => {
+  let seed = 777;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const players = Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, name: `Bot${i}` }));
+  const g = new Game({ players, characters, rng: rnd });
+  g.start();
+  const human = g.players.find((p) => p.alignment === 'good' && p.alive);
+  const bots = players.map((p) => p.id).filter((id) => id !== human.id);
+  let t = 0;
+  // Night 1: the "human" just answers like a bot would.
+  while (g.phase !== 'day' && t < 100) botStep(g, players.map((p) => p.id), rnd, (t += 1) * 60000);
+  // Let the bots claim, and check nobody nominates without a reason.
+  for (let i = 0; i < 30; i++) botStep(g, bots, rnd, (t += 1) * 60000);
+  const calm = g.day.nominators.length === 0 || g.chat.some((m) => / — /.test(m.text));
+  assert.ok(calm, 'any nomination comes with a reason');
+  if (g.day.vote) g.closeVote();
+  // The human claims a living good bot's character.
+  const victim = g.players.find((p) => bots.includes(p.id) && p.alive && p.alignment === 'good' && !g.day.nominees.includes(human.id) && !g.day.nominators.includes(p.id));
+  if (!victim || g.day.nominees.includes(human.id)) return; // unlucky seed; nothing to test
+  g.say(human.id, `I'm the ${g.def(g.shownCharacter(victim)).name}.`);
+  for (let i = 0; i < 10 && !g.day.nominees.includes(human.id); i++) {
+    botStep(g, bots, rnd, (t += 1) * 60000);
+    if (g.day.vote && g.day.vote.nominee !== human.id) g.closeVote();
+  }
+  assert.ok(g.day.nominees.includes(human.id), 'the liar gets nominated');
+  assert.ok(g.chat.some((m) => m.text.includes(`I nominate ${human.name}`)), 'with a reason in the chat');
 });

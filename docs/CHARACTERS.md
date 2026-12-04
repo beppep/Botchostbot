@@ -168,6 +168,7 @@ When someone bluffs, `ctx.fake` and `ctx.impaired` are `true`, so effects do not
 |---|---|
 | `ctx.tell(text, to = me)` | private message (shown at the end of the night, saved in "My notes") |
 | `ctx.announce(text)` | public message on every phone |
+| `ctx.secret(text)` | a note only in the Storyteller log (the host's cheat view, and everyone's at the end) |
 | `ctx.ask(prompt, (ctx, answer) => …)` | at night: ask an extra question (an extra round before results) — e.g. when killed at night |
 
 **Being drunk or poisoned**

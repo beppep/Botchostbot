@@ -89,7 +89,7 @@ export class Room {
         scripts: this.scripts,
       };
     }
-    return { ...base, ...this.game.viewFor(playerId) };
+    return { ...base, ...this.game.viewFor(playerId, { storyteller: playerId === this.hostId }) };
   }
 
   broadcast() {

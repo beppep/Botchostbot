@@ -66,7 +66,10 @@ export function makeContext(game, me, { characterId = null, fake = false } = {})
     isDrunkOrPoisoned: (p) => game.isImpaired(resolve(p)),
     /** Add any status. expires: 'dawn' | 'dusk' | 'never'. Ignored if this ability is impaired (unless force). */
     addStatus(p, kind, { expires = 'never', endsOnSourceDeath = false, force = false } = {}) {
-      if (impaired && !force) return false;
+      if (impaired && !force) {
+        if (!fake) game.secret(`${game.who(me)} tries to make ${resolve(p).name} ${kind} — no effect (drunk/poisoned).`);
+        return false;
+      }
       game.addStatus(resolve(p), kind, { source: me.id, expires, endsOnSourceDeath });
       return true;
     },
@@ -80,19 +83,24 @@ export function makeContext(game, me, { characterId = null, fake = false } = {})
     // --- life and death ---
     /** cause: 'demon' | 'execution' | 'ability' | any string. Ignored if impaired (unless force). */
     kill(p, { cause = 'ability', force = false } = {}) {
-      if (impaired && !force) return false;
+      if (impaired && !force) {
+        if (!fake) game.secret(`${game.who(me)} tries to kill ${resolve(p).name} — no effect (drunk/poisoned).`);
+        return false;
+      }
       return game.kill(resolve(p), { cause, by: me.id });
     },
     isAlive: (p) => resolve(p).alive,
     /** Change a player's character (e.g. a minion becoming the Demon). Optionally tells them. */
     changeCharacter(p, id, { tell = true } = {}) {
       p = resolve(p);
+      game.secret(`${game.who(p)} becomes the ${game.def(id).name}.`);
       p.character = id;
       p.believes = null;
       if (tell) game.tell(p, `You are now the ${game.def(id).name}.`);
     },
     setAlignment(p, alignment, { tell = true } = {}) {
       p = resolve(p);
+      game.secret(`${game.who(p)} turns ${alignment}.`);
       p.alignment = alignment;
       if (tell) game.tell(p, `You are now ${alignment}.`);
     },
@@ -105,6 +113,8 @@ export function makeContext(game, me, { characterId = null, fake = false } = {})
     // --- talking ---
     /** Private info to this player (or another). Shown at the end of the night, and saved in their notes. */
     tell(text, to = me) { game.tell(resolve(to), text); },
+    /** A note only in the Storyteller log (for explaining what your character did). */
+    secret: (text) => { if (!fake) game.secret(text); },
     /** Public message on everyone's phone. */
     announce: (text) => game.announce(text),
 

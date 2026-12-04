@@ -18,7 +18,10 @@ Everyone sits together and talks as usual. The phones do the Storyteller's job:
 * **Table talk**: a chat on the day screen.
 * **Bots** 🤖: the host can add bots in the lobby to fill seats or practise alone.
   By day they say their character and what they learnt in the chat (evil bots claim their bluff
-  and make up false info for it), nominate, and vote.
+  and make up false info for it), vote, and nominate — but only when they're angry about something
+  (a clashing claim, their info pointing at you, you nominating them…), and they say why.
+* **Storyteller log** 🕵️: everything that happens, secrets included (who is what, every choice, poison,
+  protection, kills, bluffs). The host can open it any time as a cheat; everyone sees it when the game ends.
 
 ## Characters
 

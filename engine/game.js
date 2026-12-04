@@ -46,6 +46,7 @@ export class Game {
     this.winner = null;
     this.data = {}; // free global storage for character code
     this.chat = []; // table talk: { when, from, name, text }
+    this.storytellerLog = []; // everything that happens, secrets included: { when, text }
   }
 
   // ---------- lookups ----------
@@ -106,6 +107,8 @@ export class Game {
     return p.statuses.some((s) => s.kind === kind && this.statusActive(s));
   }
   addStatus(p, kind, opts = {}) {
+    const src = opts.source ? this.players.find((x) => x.id === opts.source) : null;
+    this.secret(`${src ? `${this.who(src)} → ` : ''}${this.who(p)} is ${kind}${opts.expires && opts.expires !== 'never' ? ` (until ${opts.expires})` : ''}.`);
     p.statuses.push({ kind, source: opts.source ?? null, expires: opts.expires ?? 'never', endsOnSourceDeath: !!opts.endsOnSourceDeath });
   }
   removeStatus(p, kind, source) {
@@ -141,7 +144,26 @@ export class Game {
   announce(text) {
     this.publicLog.push({ when: this.when(), text });
   }
+  /** The Storyteller's log: everything, secrets included. Shown to the host on request, and to all at the end. */
+  secret(text) {
+    (this.storytellerLog ??= []).push({ when: this.phase === 'setup' ? 'Setup' : this.when(), text });
+  }
+  /** "Anna (Imp)" — a player with their real character (and what they think they are). */
+  who(p) {
+    if (!p) return '?';
+    const ch = p.character ? this.def(p.character).name : '?';
+    return `${p.name} (${p.believes ? `${ch}, thinks ${this.def(p.believes).name}` : ch})`;
+  }
+  describeChoice(prompt, choice) {
+    if (choice == null) return 'nothing';
+    if (prompt?.type === 'choosePlayers') return choice.map((id) => this.player(id).name).join(' and ');
+    if (prompt?.type === 'chooseCharacter') return this.def(choice).name;
+    if (prompt?.type === 'yesNo') return choice ? 'yes' : 'no';
+    return String(choice);
+  }
+
   tell(p, text) {
+    this.secret(`→ ${p.name} learns: ${text}`);
     const msg = { when: this.when(), text };
     p.inbox.push(msg);
     if (this.phase === 'night' && this.night) (this.night.messages[p.id] ??= []).push(text);
@@ -192,10 +214,12 @@ export class Game {
       p.alignment = alignmentOfTeam(this.def(ids[i]).team);
     });
     for (const p of this.players) this.def(p.character).onSetup?.(makeContext(this, p));
+    for (const p of this.players) this.secret(`${this.who(p)} — ${p.alignment}`);
 
     const inPlay = new Set(this.players.flatMap((p) => [p.character, p.believes].filter(Boolean)));
     const notInPlay = this.script.filter((id) => ['townsfolk', 'outsider'].includes(this.def(id).team) && !inPlay.has(id));
     this.demonBluffs = this.shuffle(notInPlay).slice(0, this.options.demonBluffCount);
+    if (this.demonBluffs.length) this.secret(`Demon bluffs: ${this.demonBluffs.map((id) => this.def(id).name).join(', ')}`);
   }
 
   // ---------- night ----------
@@ -295,6 +319,7 @@ export class Game {
     if (!prompt) throw new GameError('It is not your turn.');
     this.validateChoice(p, prompt, choice);
     n.answers[p.id] = choice;
+    this.secret(`${this.who(p)} chooses ${this.describeChoice(prompt, choice)}${this.isImpaired(p) ? ' — but is drunk/poisoned' : ''}.`);
     const cur = n.current;
     if (cur.resolve) {
       // an extra question from ctx.ask
@@ -369,10 +394,19 @@ export class Game {
 
   /** Returns true if the player died. */
   kill(target, { cause = 'ability', by = null } = {}) {
+    const attacker = by ? `${this.who(this.player(by))} → ` : '';
+    if (!target.alive && !this.winner) this.secret(`${attacker}${this.who(target)} is already dead — nothing happens.`);
     if (!target.alive || this.winner) return false;
-    if (cause === 'demon' && this.hasStatus(target, 'protected')) return false;
+    if (cause === 'demon' && this.hasStatus(target, 'protected')) {
+      this.secret(`${attacker}${this.who(target)} is attacked by the Demon but is protected.`);
+      return false;
+    }
     const def = this.def(target.character);
-    if (def.preventDeath?.(makeContext(this, target), { cause, by })) return false;
+    if (def.preventDeath?.(makeContext(this, target), { cause, by })) {
+      this.secret(`${attacker}${this.who(target)} would die (${cause}) but survives thanks to their ability.`);
+      return false;
+    }
+    this.secret(`${attacker}${this.who(target)} dies (${cause}).`);
     if (cause === 'execution') {
       this.data.lastExecutedId = target.id;
       if (this.phase === 'day' && this.day) this.day.executionOccurred = true;
@@ -400,6 +434,7 @@ export class Game {
   endGame(winner, reason) {
     if (this.winner) return;
     this.winner = winner;
+    this.secret(`Game over: ${winner} wins. ${reason ?? ''}`.trim());
     this.phase = 'ended';
     this.announce(`${winner === 'good' ? 'Good' : 'Evil'} wins! ${reason ?? ''}`.trim());
   }
@@ -528,6 +563,7 @@ export class Game {
     const def = this.def(characterId);
     if (def.day.prompt) this.validateChoice(p, def.day.prompt, choice);
     const fake = this.actingCharacter(p) !== characterId;
+    this.secret(`${this.who(p)} ${fake ? 'BLUFFS using' : 'uses'} the ${def.name} ability${def.day.prompt ? ` on ${this.describeChoice(def.day.prompt, choice)}` : ''}${!fake && this.isImpaired(p) ? ' — but is drunk/poisoned' : ''}.`);
     p.used[`day:${characterId}`] = (p.used[`day:${characterId}`] ?? 0) + 1;
     this.runSafely(p, () => def.day.resolve(makeContext(this, p, { characterId, fake }), choice ?? null));
   }
@@ -555,6 +591,7 @@ export class Game {
     if (character && !this.script.includes(character)) throw new GameError('That character is not in the script.');
     if (!character) delete this.bluffs[p.id];
     else this.bluffs[p.id] = { character, backup: !!backup };
+    this.secret(character ? `${this.who(p)} bluffs as the ${this.def(character).name}${backup ? ' (backed up)' : ''}.` : `${this.who(p)} drops their bluff.`);
   }
 
   // ---------- saving ----------
@@ -585,7 +622,7 @@ export class Game {
     return { id, name: d.name, team: d.team, ability: d.ability ?? '' };
   }
 
-  viewFor(playerId) {
+  viewFor(playerId, opts = {}) {
     const p = this.player(playerId);
     const n = this.night;
     const view = {
@@ -595,6 +632,8 @@ export class Game {
       players: this.players.map((x) => ({ id: x.id, name: x.name, seat: x.seat, alive: x.alive, ghostVote: x.ghostVote })),
       publicLog: this.publicLog,
       chat: this.chat ?? [],
+      // The full Storyteller log: for everyone once the game is over, otherwise only on the host's request.
+      storytellerLog: this.phase === 'ended' || opts.storyteller ? this.storytellerLog ?? [] : undefined,
       script: this.script.map((id) => this.charInfo(id)),
       you: {
         id: p.id,

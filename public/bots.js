@@ -13,6 +13,8 @@ function choosePlayers(game, me, prompt, rnd) {
   // Prefer other players; evil bots prefer targeting good players.
   const others = options.filter((p) => p.id !== me.id);
   if (others.length >= n) options = others;
+  const living = options.filter((p) => p.alive);
+  if (living.length >= n) options = living;
   if (me.alignment === 'evil') {
     const good = options.filter((p) => p.alignment === 'good');
     if (good.length >= n) options = good;
@@ -44,30 +46,86 @@ function answerFor(game, me, prompt, rnd) {
 }
 
 function wantsToVote(game, me, nominee, rnd) {
-  if (!me.alive) return rnd() < 0.2; // save the ghost vote, mostly
-  if (me.alignment === 'evil') return nominee.alignment !== 'evil' && rnd() < 0.7;
-  return rnd() < (suspicious(game).has(nominee.id) ? 0.8 : 0.35);
+  if (nominee.id === me.id) return false;
+  const mad = (anger(game, me)[nominee.id]?.score ?? 0) >= 2;
+  if (!me.alive) return mad && rnd() < 0.5; // save the ghost vote for someone worth it
+  if (me.alignment === 'evil') return nominee.alignment !== 'evil' && rnd() < (mad ? 0.9 : 0.6);
+  return rnd() < (mad ? 0.85 : 0.2);
 }
 
 // ---------- table talk ----------
 
-const claimRe = /I'm the (.+?)\./;
+// "I'm the Chef", "im the chef", "I am the Chef!" …
+const claimRe = /\bI(?:'|’)?m the ([\p{L}' -]+?)(?:[.!,?]|$)|\bI am the ([\p{L}' -]+?)(?:[.!,?]|$)/iu;
 
-/** Who claimed which character in the chat: playerId -> character name. */
+/** Who claimed which character in the chat: playerId -> character name (as on the script). */
 function claims(game) {
   const out = {};
+  const names = Object.values(game.defs).map((d) => d.name);
   for (const m of game.chat ?? []) {
     const c = m.text.match(claimRe);
-    if (c) out[m.from] = c[1];
+    const said = (c?.[1] ?? c?.[2])?.trim().toLowerCase();
+    const name = said && names.find((n) => n.toLowerCase() === said);
+    if (name) out[m.from] = name;
   }
   return out;
 }
 
-/** Players a good bot finds suspicious: two people claiming the same character. */
-function suspicious(game) {
-  const byName = {};
-  for (const [id, name] of Object.entries(claims(game))) (byName[name] ??= []).push(id);
-  return new Set(Object.values(byName).filter((ids) => ids.length > 1).flat());
+const EVIL = ['minion', 'demon'];
+
+/**
+ * How angry this bot is with each player, and why: { playerId: { score, reasons[] } }.
+ * Bots only nominate when they are angry enough (score >= 3).
+ */
+function anger(game, me) {
+  const out = {};
+  const add = (id, n, reason) => {
+    if (id === me.id) return;
+    const a = (out[id] ??= { score: 0, reasons: [] });
+    a.score += n;
+    a.reasons.push(reason);
+  };
+  const claimed = claims(game);
+  const others = game.players.filter((p) => p.id !== me.id);
+  const defs = Object.values(game.defs);
+
+  if (me.alignment === 'good') {
+    // Two people claiming the same character — one of them is lying.
+    const mine = game.def(game.shownCharacter(me)).name;
+    const byName = {};
+    for (const [id, name] of Object.entries(claimed)) (byName[name] ??= []).push(id);
+    for (const [name, ids] of Object.entries(byName)) {
+      if (name === mine) for (const id of ids) add(id, 4, `they claim the ${name}, but that's me`);
+      else if (ids.length > 1) for (const id of ids) add(id, 2, `two people claim the ${name}`);
+    }
+    // My own information.
+    for (const m of me.inbox) {
+      if (m.text.startsWith('⚠️')) continue;
+      const named = others.filter((p) => m.text.includes(p.name));
+      if (!named.length) continue;
+      const evilChar = defs.find((d) => EVIL.includes(d.team) && m.text.includes(d.name));
+      const goodChars = defs.filter((d) => !EVIL.includes(d.team) && m.text.includes(d.name));
+      if (evilChar) for (const p of named) add(p.id, named.length === 1 ? 5 : 2, `my info points at them (${evilChar.name})`);
+      else if (named.length === 1 && /\bevil\b/i.test(m.text) && !/\bnot evil\b/i.test(m.text)) add(named[0].id, 4, 'my info says they are evil');
+      else if (goodChars.length === 1 && named.length === 2 && !named.some((p) => claimed[p.id] === goodChars[0].name)) {
+        for (const p of named) if (claimed[p.id]) add(p.id, 1, `my info says one of them is the ${goodChars[0].name}`);
+      }
+    }
+  } else {
+    // Evil: angry with good players who point at my team.
+    const team = game.players.filter((p) => p.alignment === 'evil');
+    for (const m of game.chat ?? []) {
+      const speaker = game.players.find((p) => p.id === m.from);
+      if (!speaker || speaker.alignment === 'evil') continue;
+      const accused = team.find((t) => m.text.includes(t.name));
+      if (accused) add(speaker.id, 2, `they keep talking about ${accused.name}`);
+    }
+  }
+  // Grudges: you nominated me.
+  for (const [id, n] of Object.entries(game.data.bots?.grudges?.[me.id] ?? {})) add(id, 1.5 * n, 'they nominated me');
+  // Silence is suspicious after the first day.
+  if (game.dayNumber >= 2) for (const p of others) if (p.alive && !claimed[p.id]) add(p.id, 1, "they still haven't said who they are");
+  return out;
 }
 
 /** What the bluffed character would have learnt last night — false, like a drunk's info. */
@@ -110,18 +168,20 @@ function talk(game, me, firstTime, rnd) {
   return learnt || null;
 }
 
-function pickNominee(game, me, rnd) {
+/** The angriest bot that may still nominate, and its target — or null if nobody is angry enough. */
+function angriest(game, bots) {
   const d = game.day;
-  const options = game.alive().filter((p) => p.id !== me.id && !d.nominees.includes(p.id));
-  if (me.alignment === 'evil') {
-    const good = options.filter((p) => p.alignment === 'good');
-    return pick(good.length ? good : options, rnd);
+  let best = null;
+  for (const me of bots) {
+    if (!me.alive || d.nominators.includes(me.id)) continue;
+    for (const [id, a] of Object.entries(anger(game, me))) {
+      const t = game.player(id);
+      if (!t.alive || d.nominees.includes(id)) continue;
+      if (me.alignment === 'evil' && t.alignment === 'evil') continue; // never your own team
+      if (a.score >= 3 && (!best || a.score > best.score)) best = { me, target: t, score: a.score, reason: a.reasons.sort()[0] };
+    }
   }
-  const sus = suspicious(game);
-  const claimed = claims(game);
-  const shady = options.filter((p) => sus.has(p.id));
-  const silent = options.filter((p) => !claimed[p.id]);
-  return pick(shady.length ? shady : rnd() < 0.5 && silent.length ? silent : options, rnd);
+  return best;
 }
 
 /**
@@ -152,6 +212,15 @@ export function botStep(game, botIds, rnd = Math.random, now = Date.now()) {
         if (options.length) act(() => game.setBluff(id, pick(options, rnd), true));
       }
       const v = game.day?.vote;
+      if (v && v.nominee === id) {
+        // Remember who nominated me.
+        const key = `${game.dayNumber}:${v.nominator}`;
+        if (!(mem.grudgeSeen ??= []).includes(`${id}:${key}`)) {
+          mem.grudgeSeen.push(`${id}:${key}`);
+          const g = ((mem.grudges ??= {})[id] ??= {});
+          g[v.nominator] = (g[v.nominator] ?? 0) + 1;
+        }
+      }
       if (v && v.votes[id] === undefined && game.canSubmitVote(me)) {
         act(() => game.vote(id, wantsToVote(game, me, game.player(v.nominee), rnd)));
       }
@@ -175,19 +244,18 @@ export function botStep(game, botIds, rnd = Math.random, now = Date.now()) {
     return { acted: true, wakeIn: null };
   }
 
-  // Nominate: a couple of times a day, with pauses in between.
+  // Nominate — only when a bot is angry with someone, at most twice a day, with pauses in between.
   const done = mem.nominations[key] ?? 0;
-  const limit = (mem.limit ??= {})[key] ??= 1 + Math.floor(rnd() * 2);
-  const nominator = bots.find((b) => b.alive && !d.nominators.includes(b.id));
-  if (done >= limit || !nominator) return { acted: false, wakeIn: null };
+  if (done >= 2) return { acted: false, wakeIn: null };
+  const angry = angriest(game, bots);
+  if (!angry) return { acted: false, wakeIn: null };
   if (now < mem.nextNominationAt) return { acted: false, wakeIn: mem.nextNominationAt - now + 50 };
-  const target = pickNominee(game, nominator, rnd);
-  if (!target) return { acted: false, wakeIn: null };
+  const { me: nominator, target, reason } = angry;
   mem.nominations[key] = done + 1;
   mem.nextNominationAt = now + 12000;
   act(() => {
     game.nominate(nominator.id, target.id); // throws (and says nothing) if not allowed
-    game.say(nominator.id, pick([`I nominate ${target.name}.`, `${target.name}, I don't trust you. Nominating.`, `Let's hear from ${target.name} — I nominate them.`], rnd));
+    game.say(nominator.id, `I nominate ${target.name} — ${reason}.`);
   });
   return { acted: true, wakeIn: null };
 }

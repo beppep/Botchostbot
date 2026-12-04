@@ -85,3 +85,7 @@ button.seat:disabled { opacity: .35; }
 .chat { max-height: 40vh; overflow-y: auto; }
 .chat p { margin: 4px 0; padding: 6px 8px; background: var(--panel-2); border-radius: 8px; }
 .chat p.mine { background: #2f2a1a; }
+
+/* ---- storyteller log ---- */
+.st-log { max-height: none; }
+.st-log h3 { margin: 14px 0 4px; }

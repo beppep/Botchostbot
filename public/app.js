@@ -352,7 +352,25 @@ function endScreen() {
   return `<h1 class="center">${view.winner === 'good' ? '😇 Good wins!' : '😈 Evil wins!'}</h1>
     <div class="panel">${view.grimoire.map((g) => `<div class="list-item row"><span class="grow ${g.alive ? '' : 'player dead'}">${esc(g.name)}</span><span>${esc(g.character)}${g.believes ? ` <span class="small muted">(thought: ${esc(g.believes)})</span>` : ''} <span class="badge ${g.alignment}">${g.alignment}</span></span></div>`).join('')}</div>
     ${view.isHost ? '<button class="primary block" data-action="newGame">New game, same players</button>' : ''}
-    <h2>What happened</h2>${log()}`;
+    <h2>Everything that happened</h2>${storytellerLog()}`;
+}
+
+function storytellerLog() {
+  const items = view.storytellerLog ?? [];
+  let last = null;
+  return `<div class="log st-log">${items.map((l) => {
+    const head = l.when !== last ? `<h3>${esc(l.when)}</h3>` : '';
+    last = l.when;
+    return `${head}<p>${esc(l.text)}</p>`;
+  }).join('') || '<p class="muted">Nothing yet.</p>'}</div>`;
+}
+
+function storytellerScreen() {
+  return `<h1>🕵️ Storyteller log</h1>
+    <p class="small muted">Everything that has happened, secrets included. Newest at the bottom.</p>
+    <button class="block" data-action="closeLog">Close</button>
+    ${storytellerLog()}
+    <button class="block" data-action="closeLog" style="margin-top:12px">Close</button>`;
 }
 
 function render() {
@@ -369,6 +387,9 @@ function render() {
   else if (night) html = nightScreen();
   else if (view.phase === 'day') html = dayScreen();
   else if (view.phase === 'ended') html = endScreen();
+  if (ui.showLog && view?.storytellerLog && view.phase !== 'ended') html = storytellerScreen();
+  const cheatBtn = view?.isHost && view.storytellerLog && !['lobby', 'ended'].includes(view.phase) && !ui.showLog
+    ? '<button class="small block" data-action="openLog" style="margin-top:32px;opacity:.6">🕵️ Storyteller log (shows all secrets)</button>' : '';
   const leaveBtn = saved()?.room && (view || saved()?.playerId) ? `<button class="small block" data-action="leave" style="margin-top:32px;opacity:.6">${room ? 'End game & stop hosting' : 'Leave game'}</button>` : '';
   // Keep what you're typing (and the scroll) when the screen redraws.
   const input = document.getElementById('chatInput');
@@ -376,7 +397,7 @@ function render() {
   const focused = document.activeElement === input;
   const box = document.getElementById('chatBox');
   const atBottom = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
-  app.innerHTML = statusBar() + html + leaveBtn;
+  app.innerHTML = statusBar() + html + cheatBtn + leaveBtn;
   const input2 = document.getElementById('chatInput');
   if (input2) { input2.value = typed; if (focused) input2.focus(); }
   const box2 = document.getElementById('chatBox');
@@ -455,6 +476,10 @@ app.addEventListener('click', (e) => {
     case 'endDay': if (confirm('End the day? If someone is about to be executed, they die.')) send({ t: 'endDay' }); return;
     case 'saveBluff': return send({ t: 'bluff', character: document.getElementById('bluffChar').value, backup: document.getElementById('bluffBackup').checked });
     case 'newGame': return send({ t: 'newGame' });
+    case 'openLog':
+      if (!ui.logOk && !confirm('Show everyone\'s secrets? (Cheat mode — only you see it.)')) return;
+      ui.logOk = true; ui.showLog = true; render(); window.scrollTo(0, document.body.scrollHeight); return;
+    case 'closeLog': ui.showLog = false; return render();
   }
 });
 
