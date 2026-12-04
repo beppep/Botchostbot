@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Game } from '../engine/game.js';
 import { loadCharacters } from '../tools/load-characters.js';
 import { fileURLToPath } from 'node:url';
+import imp from '../characters/imp.js';
 
 // Tests use their own copies of the example characters, so editing characters/ never breaks them.
 const FIXTURES = fileURLToPath(new URL('./fixtures/characters', import.meta.url));
@@ -183,23 +184,21 @@ test('views never leak other characters', () => {
   assert.equal(g.viewFor('p4').you.bluff, undefined);
 });
 
-test('recipe: demon kills itself, a minion becomes the demon', () => {
+test('Imp: killing itself turns a living Minion into the Imp', () => {
   const defs = {
     ...examples,
-    phoenix: {
-      id: 'phoenix', name: 'Phoenix', team: 'demon',
-      otherNights: { order: 20, prompt: { type: 'choosePlayers', count: 1, allowSelf: true, allowDead: true }, resolve(ctx, [id]) { ctx.kill(id, { cause: 'demon' }); } },
-      onDeath(ctx, { cause, by }) {
-        if (cause !== 'demon' || by !== ctx.me.id) return;
-        const heir = ctx.pick(ctx.alivePlayers().filter((p) => ctx.teamOf(p) === 'minion'));
-        if (heir) ctx.changeCharacter(heir, ctx.characterId);
-      },
-    },
+    imp: { ...imp, id: 'imp' },
   };
-  const g = fixedGame(['phoenix', 'venomist', 'guard', 'villager', 'villager'], { characters: defs }, defs);
-  g.start(); ackAll(g); playChoices(g, { p1: ['p1'] }); ackAll(g); g.endDay();
+  const g = fixedGame(['imp', 'venomist', 'guard', 'villager', 'villager'], { characters: defs }, defs);
+  g.start();
+  ackAll(g);
+  assert.equal(g.night.prompts.p0, undefined, 'Imp does not act on the first night');
+  playChoices(g, { p1: ['p1'] });
+  ackAll(g);
+  g.endDay();
   playChoices(g, { p0: ['p0'], p1: ['p1'], p2: ['p2'] });
   assert.equal(g.winner, null);
-  assert.equal(g.player('p1').character, 'phoenix');
-  assert.match(g.night.messages.p1.join(' '), /You are now the Phoenix/);
+  assert.equal(g.player('p0').alive, false);
+  assert.equal(g.player('p1').character, 'imp');
+  assert.match(g.night.messages.p1.join(' '), /You are now the Imp/);
 });

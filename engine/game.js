@@ -123,11 +123,15 @@ export class Game {
   registration(p, viewer = null) {
     const base = { character: p.character, team: this.teamOf(p), alignment: p.alignment };
     const hook = this.def(p.character).registration;
-    if (!hook) return base;
-    const over = hook(makeContext(this, p), { viewer }) ?? {};
+    const over = hook?.(makeContext(this, p), { viewer }) ?? {};
     const r = { ...base, ...over };
     if (over.character && !over.team) r.team = this.def(over.character).team;
     if (r.team !== base.team && !over.alignment) r.alignment = alignmentOfTeam(r.team);
+    if (viewer?.character === 'fortuneteller' && !this.isImpaired(viewer)
+      && this.data.fortuneTellerRedHerring?.[viewer.id] === p.id) {
+      const demon = this.script.find((id) => this.def(id).team === 'demon');
+      if (demon) return { ...r, character: demon, team: 'demon', alignment: 'evil' };
+    }
     return r;
   }
 
@@ -345,13 +349,22 @@ export class Game {
   dawn() {
     const deaths = this.night.deaths;
     this.expireStatuses('dawn');
+    this.data.lastExecutedId = null;
     this.phase = 'day';
     this.dayNumber = this.nightNumber;
     this.announce(`Day ${this.dayNumber} begins.`);
     if (deaths.length) for (const id of deaths) this.announce(`${this.player(id).name} died in the night.`);
     else this.announce('Nobody died in the night.');
     this.night = null;
-    this.day = { nominators: [], nominees: [], vote: null, block: null, blockVotes: 0 };
+    this.day = {
+      nominators: [],
+      nominees: [],
+      vote: null,
+      block: null,
+      blockVotes: 0,
+      executionOccurred: false,
+      endedWithoutExecution: false,
+    };
     this.checkWin();
   }
 
@@ -363,6 +376,10 @@ export class Game {
     if (cause === 'demon' && this.hasStatus(target, 'protected')) return false;
     const def = this.def(target.character);
     if (def.preventDeath?.(makeContext(this, target), { cause, by })) return false;
+    if (cause === 'execution') {
+      this.data.lastExecutedId = target.id;
+      if (this.phase === 'day' && this.day) this.day.executionOccurred = true;
+    }
     target.alive = false;
     if (this.phase === 'night') this.night.deaths.push(target.id);
     else if (cause !== 'execution') this.announce(`${target.name} dies.`);
@@ -423,12 +440,20 @@ export class Game {
     return p.alive || p.ghostVote;
   }
 
+  canSubmitVote(p) {
+    if (!this.canVote(p)) return false;
+    if (!p.alive || this.actingCharacter(p) !== 'butler' || this.isImpaired(p)) return true;
+    const masterId = p.data.butlerMaster;
+    return !!masterId && this.day?.vote?.votes[masterId] !== undefined;
+  }
+
   vote(playerId, yes) {
     this.requireDay();
     const v = this.day.vote;
     if (!v) throw new GameError('There is no vote right now.');
     const p = this.player(playerId);
     if (!this.canVote(p)) throw new GameError('You have no vote left.');
+    if (!this.canSubmitVote(p)) throw new GameError('You may only vote after your Master votes.');
     v.votes[p.id] = !!yes;
     if (this.players.filter((x) => this.canVote(x)).every((x) => v.votes[x.id] !== undefined)) this.closeVote();
   }
@@ -462,6 +487,8 @@ export class Game {
     const blockId = this.day.block;
     if (blockId) {
       const p = this.player(blockId);
+      this.day.executionOccurred = true;
+      this.data.lastExecutedId = p.id;
       this.announce(`${p.name} is executed.`);
       const def = this.def(this.actingCharacter(p));
       let handled = false;
@@ -471,8 +498,10 @@ export class Game {
       if (!handled && p.alive) this.kill(p, { cause: 'execution' });
       else if (!handled) this.announce(`${p.name} was already dead.`);
     } else {
-      this.announce('Nobody is executed today.');
+      if (!this.day.executionOccurred) this.announce('Nobody is executed today.');
+      this.day.endedWithoutExecution = !this.day.executionOccurred;
     }
+    if (!this.winner) this.checkWin();
     if (!this.winner) this.startNight();
   }
 
@@ -584,7 +613,8 @@ export class Game {
           nominee: d.vote.nominee,
           voted: Object.keys(d.vote.votes),
           yourVote: d.vote.votes[p.id] ?? null,
-          canVote: this.canVote(p),
+          canVote: this.canSubmitVote(p),
+          waitingForMasterVote: this.canVote(p) && !this.canSubmitVote(p),
         },
         actions: this.dayActions(p),
       };

@@ -250,7 +250,7 @@ function voteBlock() {
   return `<div class="panel vote">
     <p class="big"><b>${pname(v.nominator)}</b> nominated <b>${pname(v.nominee)}</b></p>
     <p class="small muted">${v.voted.length} voted so far · ${d.threshold} needed${d.blockVotes ? ` (and more than ${d.blockVotes - 1} to beat the current block)` : ''}</p>
-    ${v.canVote ? `<div class="row"><button class="grow ${mine === true ? 'selected' : ''} primary" data-action="vote" data-yes="1">Vote YES${view.you.alive ? '' : ' (uses your ghost vote)'}</button><button class="grow ${mine === false ? 'selected' : ''}" data-action="vote" data-yes="0">No</button></div>` : '<p class="muted">You have no vote left.</p>'}
+    ${v.canVote ? `<div class="row"><button class="grow ${mine === true ? 'selected' : ''} primary" data-action="vote" data-yes="1">Vote YES${view.you.alive ? '' : ' (uses your ghost vote)'}</button><button class="grow ${mine === false ? 'selected' : ''}" data-action="vote" data-yes="0">No</button></div>` : `<p class="muted">${v.waitingForMasterVote ? 'You may only vote after your Master votes.' : 'You have no vote left.'}</p>`}
     ${view.isHost ? '<button class="small block" data-action="closeVote" style="margin-top:8px">Close vote now (host)</button>' : ''}
   </div>`;
 }
