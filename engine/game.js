@@ -209,7 +209,7 @@ export class Game {
     this.nightNumber += 1;
     this.day = null;
     this.expireStatuses('dusk');
-    this.night = { number: this.nightNumber, stage: null, prompts: {}, answers: {}, acks: {}, deaths: [], messages: {}, followups: [], pendingFollowups: null };
+    this.night = { number: this.nightNumber, stage: null, queue: [], cursor: 0, current: null, prompts: {}, answers: {}, acks: {}, deaths: [], messages: {}, followups: [] };
     this.announce(`Night ${this.nightNumber} falls.`);
     if (this.nightNumber === 1) {
       this.night.stage = 'reveal';
@@ -218,35 +218,55 @@ export class Game {
     }
   }
 
+  /** The night proper: characters act one at a time, in night order. */
   beginChoices() {
     const n = this.night;
     n.stage = 'choices';
-    n.answers = {};
-    n.prompts = {};
-    n.inFollowup = !!n.pendingFollowups;
-    if (n.pendingFollowups) {
-      for (const f of n.pendingFollowups) n.prompts[f.playerId] = f.prompt;
-    } else {
-      n.actors = [];
-      for (const p of this.players) {
-        const def = this.def(this.actingCharacter(p));
-        const ab = this.nightAbility(def);
-        if (!ab || (!p.alive && !ab.whileDead)) continue;
-        const ctx = makeContext(this, p, { characterId: def.id });
-        if (ab.condition && !ab.condition(ctx)) continue;
-        n.actors.push({ playerId: p.id, characterId: def.id, order: ab.order ?? 50 });
-        const prompt = typeof ab.prompt === 'function' ? ab.prompt(ctx) : ab.prompt;
-        if (prompt) n.prompts[p.id] = prompt;
-      }
+    if (this.nightNumber === 1) this.giveEvilInfo();
+    n.queue = [];
+    for (const p of this.players) {
+      const def = this.def(this.actingCharacter(p));
+      if (this.nightAbility(def)) n.queue.push({ playerId: p.id, characterId: def.id, order: this.nightAbility(def).order ?? 50 });
     }
-    // Nobody has anything to choose: resolve straight away.
-    if (!Object.keys(n.prompts).length) this.resolveChoices();
+    n.queue.sort((a, b) => a.order - b.order);
+    n.cursor = 0;
+    this.advanceNight();
   }
 
-  /** Players who still have to answer this round. */
-  waitingForAnswers() {
+  /** Run abilities in order until someone has to choose something (or the night is over). */
+  advanceNight() {
     const n = this.night;
-    return Object.keys(n.prompts).filter((id) => n.answers[id] === undefined);
+    n.prompts = {};
+    n.answers = {};
+    n.current = null;
+    while (!this.winner) {
+      // Extra questions (ctx.ask) come right after the ability that caused them.
+      if (n.followups.length) {
+        const f = n.followups.shift();
+        n.current = f;
+        n.prompts = { [f.playerId]: f.prompt };
+        return;
+      }
+      if (n.cursor >= n.queue.length) break;
+      const a = n.queue[n.cursor];
+      const p = this.player(a.playerId);
+      const ab = this.nightAbility(this.def(a.characterId));
+      // Skip players who died earlier tonight, or whose character changed.
+      if (!ab || (!p.alive && !ab.whileDead) || this.actingCharacter(p) !== a.characterId) { n.cursor++; continue; }
+      const ctx = makeContext(this, p, { characterId: a.characterId });
+      if (ab.condition && !ab.condition(ctx)) { n.cursor++; continue; }
+      const prompt = typeof ab.prompt === 'function' ? ab.prompt(ctx) : ab.prompt;
+      if (prompt) {
+        n.current = a;
+        n.prompts = { [p.id]: prompt };
+        return;
+      }
+      n.cursor++;
+      this.runSafely(p, () => ab.resolve?.(ctx, null));
+    }
+    if (this.winner) return;
+    n.stage = 'results';
+    n.acks = {};
   }
 
   validateChoice(p, prompt, choice) {
@@ -271,11 +291,20 @@ export class Game {
     const n = this.night;
     if (this.phase !== 'night' || n.stage !== 'choices') throw new GameError('Nothing to answer right now.');
     const p = this.player(playerId);
-    if (!n.prompts[p.id]) throw new GameError('You have nothing to choose tonight.');
-    if (n.answers[p.id] !== undefined) throw new GameError('Already answered.');
-    this.validateChoice(p, n.prompts[p.id], choice);
+    const prompt = n.prompts[p.id];
+    if (!prompt) throw new GameError('It is not your turn.');
+    this.validateChoice(p, prompt, choice);
     n.answers[p.id] = choice;
-    if (!this.waitingForAnswers().length) this.resolveChoices();
+    const cur = n.current;
+    if (cur.resolve) {
+      // an extra question from ctx.ask
+      this.runSafely(p, () => cur.resolve(makeContext(this, p, { characterId: cur.characterId }), choice));
+    } else {
+      n.cursor++;
+      const ab = this.nightAbility(this.def(cur.characterId));
+      this.runSafely(p, () => ab.resolve?.(makeContext(this, p, { characterId: cur.characterId }), choice));
+    }
+    this.advanceNight();
   }
 
   ack(playerId) {
@@ -295,39 +324,6 @@ export class Game {
       if (e instanceof GameError) throw e;
       console.error(e);
       this.tell(p, `⚠️ Character error (${this.actingCharacter(p)}): ${e.message}`);
-    }
-  }
-
-  resolveChoices() {
-    const n = this.night;
-    if (n.inFollowup) {
-      const fs = n.pendingFollowups ?? []; // empty if the game was reloaded mid-question
-      n.pendingFollowups = null;
-      n.inFollowup = false;
-      for (const f of fs) {
-        const p = this.player(f.playerId);
-        this.runSafely(p, () => f.resolve(makeContext(this, p, { characterId: f.characterId }), n.answers[p.id]));
-      }
-    } else {
-      if (this.nightNumber === 1) this.giveEvilInfo();
-      const actors = [...n.actors].sort((a, b) => a.order - b.order);
-      for (const a of actors) {
-        if (this.winner) break;
-        const p = this.player(a.playerId);
-        const ab = this.nightAbility(this.def(a.characterId));
-        if (!p.alive && !ab.whileDead) continue;
-        const choice = n.answers[p.id] ?? null;
-        this.runSafely(p, () => ab.resolve?.(makeContext(this, p, { characterId: a.characterId }), choice));
-      }
-    }
-    if (this.winner) return;
-    if (n.followups.length) {
-      n.pendingFollowups = n.followups;
-      n.followups = [];
-      this.beginChoices();
-    } else {
-      n.stage = 'results';
-      n.acks = {};
     }
   }
 
@@ -567,13 +563,17 @@ export class Game {
   toJSON() {
     const { defs, rng, ...rest } = this;
     // Follow-up questions contain functions and cannot be saved.
-    const night = rest.night && { ...rest.night, followups: [], pendingFollowups: null };
+    // Extra questions (ctx.ask) contain functions and cannot be saved: drop them.
+    const night = rest.night && { ...rest.night, followups: [] };
+    if (night?.current?.resolve) { night.current = null; night.prompts = {}; night.lost = true; }
     return structuredClone({ ...rest, night });
   }
 
   static fromJSON(data, characters, rng = Math.random) {
     const g = new Game({ players: [], characters, script: data.script, rng });
     Object.assign(g, structuredClone(data));
+    // Saved in the middle of an extra question: carry on with the night.
+    if (g.night?.lost && g.night.stage === 'choices') { delete g.night.lost; g.advanceNight(); }
     return g;
   }
 
@@ -612,8 +612,8 @@ export class Game {
       view.night = {
         stage: n.stage,
         prompt: n.stage === 'choices' ? n.prompts[p.id] ?? null : null,
-        answered: n.stage === 'choices' ? !n.prompts[p.id] || n.answers[p.id] !== undefined : !!n.acks[p.id],
-        waitingFor: n.stage === 'choices' ? this.waitingForAnswers().length : this.players.filter((x) => !n.acks[x.id]).length,
+        answered: n.stage === 'choices' ? !n.prompts[p.id] : !!n.acks[p.id],
+        // No count while choosing: it would reveal who is acting.
         results: n.stage === 'results' ? n.messages[p.id] ?? [] : null,
       };
     }

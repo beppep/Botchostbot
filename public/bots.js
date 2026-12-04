@@ -17,8 +17,20 @@ function choosePlayers(game, me, prompt, rnd) {
     const good = options.filter((p) => p.alignment === 'good');
     if (good.length >= n) options = good;
   }
-  const shuffled = [...options].sort(() => rnd() - 0.5);
-  return shuffled.slice(0, n).map((p) => p.id);
+  if (game.phase === 'night' && game.teamOf(me) === 'demon') {
+    // Don't waste kills: skip players who claim an unkillable character, and anyone who survived an attack.
+    const claimed = claims(game);
+    const survived = (me.data.botAttacks ?? []).filter((id) => game.player(id).alive);
+    const tough = (p) => {
+      const def = Object.values(game.defs).find((d) => d.name === claimed[p.id]);
+      return !!def?.preventDeath || survived.includes(p.id);
+    };
+    const soft = options.filter((p) => !tough(p));
+    if (soft.length >= n) options = soft;
+  }
+  const chosen = [...options].sort(() => rnd() - 0.5).slice(0, n).map((p) => p.id);
+  if (game.phase === 'night' && game.teamOf(me) === 'demon') (me.data.botAttacks ??= []).push(...chosen);
+  return chosen;
 }
 
 function answerFor(game, me, prompt, rnd) {

@@ -32,16 +32,19 @@ function fixedGame(chars, extra = {}, defs = examples) {
 import { makeContext as makeCtxFor } from '../engine/context.js';
 
 /** Everyone answers their prompt (dummies pick themselves) using `choices[playerId]`. */
-function playChoices(g, choices = {}) {
-  if (g.phase !== 'night' || g.night.stage !== 'choices') return;
-  const round = g.night.prompts; // only this round, not follow-up questions it triggers
-  for (const p of g.players) {
-    if (g.night?.prompts !== round) return;
-    const pr = round[p.id];
-    if (!pr || g.night.answers[p.id] !== undefined) continue;
-    let c = choices[p.id];
+/** Answer prompts one by one (in night order) until the night's choices are done,
+ *  or until someone listed in stopAt is asked. */
+function playChoices(g, choices = {}, { stopAt = [] } = {}) {
+  let first = true;
+  while (g.phase === 'night' && g.night.stage === 'choices') {
+    const [id, pr] = Object.entries(g.night.prompts)[0] ?? [];
+    if (!id) return;
+    if (!first && stopAt.includes(id)) return;
+    first = false;
+    const p = g.player(id);
+    let c = choices[id];
     if (c === undefined) c = pr.type === 'choosePlayers' ? [pr.allowSelf ? p.id : g.players.find((x) => x !== p && (pr.allowDead || x.alive)).id] : true;
-    g.answer(p.id, c);
+    g.answer(id, c);
   }
 }
 const ackAll = (g) => { for (const p of g.players) if (g.phase === 'night') g.ack(p.id); };
@@ -166,8 +169,8 @@ test('death trigger can ask an extra question at night', () => {
   };
   const g = fixedGame(['shade', 'venomist', 'raven', 'villager', 'villager'], { characters: defs }, defs);
   g.start(); ackAll(g); playChoices(g); ackAll(g); g.endDay();
-  playChoices(g, { p0: ['p2'], p1: ['p1'] });
-  assert.equal(g.night.stage, 'choices', 'a second round of choices');
+  playChoices(g, { p0: ['p2'], p1: ['p1'] }, { stopAt: ['p2'] });
+  assert.equal(g.night.stage, 'choices', 'an extra question right after the death');
   assert.ok(g.night.prompts.p2);
   assert.equal(g.night.prompts.p3, undefined);
   playChoices(g, { p2: ['p0'] });
@@ -201,4 +204,19 @@ test('Imp: killing itself turns a living Minion into the Imp', () => {
   assert.equal(g.player('p0').alive, false);
   assert.equal(g.player('p1').character, 'imp');
   assert.match(g.night.messages.p1.join(' '), /You are now the Imp/);
+});
+
+test('the night runs in order: a player killed before their turn is not asked', () => {
+  // Lookout (order 45) acts after the Shade (order 20).
+  const g = fixedGame(['shade', 'venomist', 'lookout', 'villager', 'villager']);
+  g.start(); ackAll(g); playChoices(g, { p1: ['p1'], p2: ['p0'] }); ackAll(g); g.endDay();
+  const asked = [];
+  while (g.night.stage === 'choices') {
+    const [id] = Object.keys(g.night.prompts);
+    asked.push(id);
+    assert.equal(g.viewFor('p3').night.waitingFor, undefined, 'no waiting count at night');
+    g.answer(id, id === 'p0' ? ['p2'] : id === 'p1' ? ['p1'] : ['p0']);
+  }
+  assert.deepEqual(asked, ['p1', 'p0'], 'Venomist, then Shade; the dead Lookout is skipped');
+  assert.equal(g.player('p2').alive, false);
 });

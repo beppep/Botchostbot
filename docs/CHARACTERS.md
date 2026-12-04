@@ -73,7 +73,7 @@ export default {
 * `prompt` can also be a function `(ctx) => prompt | null`, e.g. to only ask once.
 * `condition(ctx)` (optional): return `false` to skip this player tonight.
 * `whileDead: true` lets dead players use it.
-* All choices are collected first, then everything resolves **in `order`**, then everyone sees their results.
+* Abilities run **one at a time in `order`**. Only the player whose turn it is gets asked; a player who died earlier that night is skipped. When all are done, everyone sees their results together.
 
 ### Suggested order
 

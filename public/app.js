@@ -256,13 +256,13 @@ function nightScreen() {
   let body = '';
   if (n.stage === 'reveal') {
     body = n.answered
-      ? `<p class="center muted">Waiting for ${n.waitingFor} player(s)…</p>`
+      ? `<p class="center muted">Waiting for everyone…</p>`
       : `${characterCard(you.character, you.alignment)}<p class="muted center">Memorise this, then tap the button and close your eyes.</p><button class="primary block" data-action="ack">I'm ready</button>`;
   } else if (n.stage === 'choices') {
-    body = n.answered ? `<p class="center muted">Eyes closed. Waiting for ${n.waitingFor} player(s)…</p>` : promptUI(n.prompt, 'answer');
+    body = n.answered ? `<p class="center muted">Eyes closed. The night goes on…</p>` : promptUI(n.prompt, 'answer');
   } else if (n.stage === 'results') {
     body = n.answered
-      ? `<p class="center muted">Waiting for ${n.waitingFor} player(s)…</p>`
+      ? `<p class="center muted">Waiting for everyone…</p>`
       : `<h2>What you learn</h2>${n.results.length ? n.results.map((r) => `<div class="panel big">${esc(r)}</div>`).join('') : '<p class="muted">Nothing tonight.</p>'}<button class="primary block" data-action="ack">OK</button>`;
   }
   return `<h1 class="center">🌙 Night ${view.nightNumber}</h1>${you.alive ? '' : '<p class="center muted">(You are dead, but tap along anyway.)</p>'}<div class="panel">${body}</div>`;
