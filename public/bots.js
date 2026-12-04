@@ -57,7 +57,7 @@ export function botStep(game, botIds, rnd = Math.random) {
         if (options.length) act(() => game.setBluff(id, pick(options, rnd), true));
       }
       const v = game.day?.vote;
-      if (v && v.votes[id] === undefined && game.canVote(me)) {
+      if (v && v.votes[id] === undefined && game.canSubmitVote(me)) {
         act(() => game.vote(id, wantsToVote(game, me, game.player(v.nominee), rnd)));
       }
     }

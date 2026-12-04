@@ -18,6 +18,7 @@ export function makeContext(game, me, { characterId = null, fake = false } = {})
     get nightNumber() { return game.nightNumber; },
     get dayNumber() { return game.dayNumber; },
     get isFirstNight() { return game.phase === 'night' && game.nightNumber === 1; },
+    get dayEndedWithoutExecution() { return game.phase === 'day' && !!game.day?.endedWithoutExecution; },
 
     // --- players ---
     player: resolve,

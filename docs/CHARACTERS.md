@@ -4,8 +4,8 @@ Every character is **one small file** in the `characters/` folder.
 Add a file and it shows up in the app; delete a file and it's gone.
 You never have to touch the engine.
 
-The examples in `characters/` (Witness, Lookout, Guard, Slayer, Villager, Outcast, Venomist, Shade)
-are just there to show how things work. Replace them with your own.
+The included characters contain the complete Trouble Brewing set, plus a few extra examples
+(Lookout, Outcast, Venomist, Villager). The `trouble-brewing` script is available in the lobby.
 
 ---
 
@@ -130,7 +130,7 @@ When someone bluffs, `ctx.fake` and `ctx.impaired` are `true`, so effects do not
 | `ctx.players()` / `ctx.alivePlayers()` / `ctx.others()` | lists of players |
 | `ctx.neighbours(p)` | living neighbours left and right (`{ skipDead: false }` to include dead) |
 | `ctx.name(p)` | a player's name |
-| `ctx.nightNumber`, `ctx.dayNumber`, `ctx.isFirstNight`, `ctx.phase` | timing |
+| `ctx.nightNumber`, `ctx.dayNumber`, `ctx.isFirstNight`, `ctx.phase`, `ctx.dayEndedWithoutExecution` | timing |
 
 **Characters and truth**
 
@@ -320,7 +320,7 @@ A script is a list of characters for a game, in `scripts/<name>.json`:
 ```json
 {
   "name": "My first script",
-  "characters": ["baker", "my-info-role", "shade", "venomist"]
+  "characters": ["baker", "my-info-role", "imp", "venomist"]
 }
 ```
 
