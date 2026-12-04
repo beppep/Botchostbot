@@ -2,9 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../engine/game.js';
 import { loadCharacters } from '../tools/load-characters.js';
+import { fileURLToPath } from 'node:url';
+
+// Tests use their own copies of the example characters, so editing characters/ never breaks them.
+const FIXTURES = fileURLToPath(new URL('./fixtures/characters', import.meta.url));
 import { pairInfo } from '../engine/helpers.js';
 
-const examples = await loadCharacters();
+const examples = await loadCharacters(FIXTURES);
 
 // Deterministic random numbers.
 function seeded(seed = 1) {

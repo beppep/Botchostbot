@@ -2,9 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../engine/game.js';
 import { loadCharacters } from '../tools/load-characters.js';
+import { fileURLToPath } from 'node:url';
+
+// Tests use their own copies of the example characters, so editing characters/ never breaks them.
+const FIXTURES = fileURLToPath(new URL('./fixtures/characters', import.meta.url));
 import { botStep } from '../public/bots.js';
 
-const characters = await loadCharacters();
+const characters = await loadCharacters(FIXTURES);
 
 test('bots can play whole games to the end', () => {
   for (let n = 5; n <= 8; n++) {
@@ -27,4 +31,9 @@ test('bots can play whole games to the end', () => {
     }
     assert.ok(g.winner, `game with ${n} bots finished`);
   }
+});
+
+test('every file in characters/ loads', async () => {
+  const real = await loadCharacters();
+  assert.ok(Object.keys(real).length > 0);
 });
