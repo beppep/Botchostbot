@@ -80,3 +80,8 @@ button.selected { outline: 3px solid var(--accent); background: #3b3420; }
 button.seat.selected { outline: none; background: #3b3420; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
 button.seat:disabled { opacity: .35; }
 .circle-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 50%; text-align: center; font-size: .9rem; }
+
+/* ---- table talk ---- */
+.chat { max-height: 40vh; overflow-y: auto; }
+.chat p { margin: 4px 0; padding: 6px 8px; background: var(--panel-2); border-radius: 8px; }
+.chat p.mine { background: #2f2a1a; }

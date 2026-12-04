@@ -45,6 +45,7 @@ export class Game {
     this.day = null;
     this.winner = null;
     this.data = {}; // free global storage for character code
+    this.chat = []; // table talk: { when, from, name, text }
   }
 
   // ---------- lookups ----------
@@ -535,6 +536,21 @@ export class Game {
     this.runSafely(p, () => def.day.resolve(makeContext(this, p, { characterId, fake }), choice ?? null));
   }
 
+  /** A fresh ctx for a player, as character hooks get (used by bots). */
+  context(p, opts = {}) {
+    return makeContext(this, p, opts);
+  }
+
+  // ---------- table talk ----------
+
+  say(playerId, text) {
+    const p = this.player(playerId);
+    text = String(text ?? '').trim().slice(0, 300);
+    if (!text) return;
+    (this.chat ??= []).push({ when: this.when(), from: p.id, name: p.name, text });
+    if (this.chat.length > 300) this.chat.splice(0, this.chat.length - 300);
+  }
+
   // ---------- bluffs ----------
 
   setBluff(playerId, character, backup = true) {
@@ -578,6 +594,7 @@ export class Game {
       dayNumber: this.dayNumber,
       players: this.players.map((x) => ({ id: x.id, name: x.name, seat: x.seat, alive: x.alive, ghostVote: x.ghostVote })),
       publicLog: this.publicLog,
+      chat: this.chat ?? [],
       script: this.script.map((id) => this.charInfo(id)),
       you: {
         id: p.id,

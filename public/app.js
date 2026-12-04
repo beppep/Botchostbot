@@ -302,7 +302,16 @@ function townTab() {
   const blockHtml = d.block ? `<p>⚖️ About to be executed: <b>${pname(d.block)}</b> (${d.blockVotes} votes)</p>` : '<p class="muted">Nobody is about to be executed.</p>';
   const alive = view.players.filter((p) => p.alive).length;
   const circle = ui.mode ? '' : seatCircle({ center: `<b>Day ${view.dayNumber}</b><br><span class="small muted">${alive} alive · ${d.threshold} votes to execute</span>` });
-  return `${circle}${voteBlock()}${actionHtml}<div class="panel">${blockHtml}</div><h2>What happened</h2>${log()}`;
+  return `${circle}${voteBlock()}${actionHtml}<div class="panel">${blockHtml}</div>${chatPanel()}<h2>What happened</h2>${log()}`;
+}
+
+function chatPanel() {
+  const msgs = (view.chat ?? []).slice(-60);
+  return `<div class="panel">
+    <h3 style="margin-top:0">Table talk</h3>
+    <div class="chat" id="chatBox">${msgs.map((m) => `<p class="${m.from === view.you.id ? 'mine' : ''}"><b>${esc(m.name)}</b> ${esc(m.text)}</p>`).join('') || '<p class="muted small">Nobody has said anything yet.</p>'}</div>
+    <form class="row" data-form="say" style="margin-top:8px"><input id="chatInput" class="grow" placeholder="Say something…" maxlength="300" autocomplete="off"><button class="primary">Send</button></form>
+  </div>`;
 }
 
 function meTab() {
@@ -361,11 +370,30 @@ function render() {
   else if (view.phase === 'day') html = dayScreen();
   else if (view.phase === 'ended') html = endScreen();
   const leaveBtn = saved()?.room && (view || saved()?.playerId) ? `<button class="small block" data-action="leave" style="margin-top:32px;opacity:.6">${room ? 'End game & stop hosting' : 'Leave game'}</button>` : '';
+  // Keep what you're typing (and the scroll) when the screen redraws.
+  const input = document.getElementById('chatInput');
+  const typed = input?.value ?? '';
+  const focused = document.activeElement === input;
+  const box = document.getElementById('chatBox');
+  const atBottom = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
   app.innerHTML = statusBar() + html + leaveBtn;
+  const input2 = document.getElementById('chatInput');
+  if (input2) { input2.value = typed; if (focused) input2.focus(); }
+  const box2 = document.getElementById('chatBox');
+  if (box2 && atBottom) box2.scrollTop = box2.scrollHeight;
   if (view?.phase !== 'lobby') ui.script = null;
 }
 
 // ---------- events ----------
+
+app.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (e.target.dataset.form === 'say') {
+    const input = document.getElementById('chatInput');
+    if (input.value.trim()) send({ t: 'say', text: input.value });
+    input.value = '';
+  }
+});
 
 app.addEventListener('change', (e) => {
   const t = e.target;

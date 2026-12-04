@@ -109,8 +109,11 @@ export class Room {
     if (!bots.length) return;
     this.botTimer = setTimeout(() => {
       this.botTimer = null;
-      if (this.game && botStep(this.game, bots)) this.broadcast();
-    }, 400 + Math.random() * 800);
+      if (!this.game) return;
+      const r = botStep(this.game, bots);
+      if (r.acted) this.broadcast();
+      else if (r.wakeIn) this.botTimer = setTimeout(() => { this.botTimer = null; this.scheduleBots(); }, r.wakeIn);
+    }, this.game.phase === 'day' ? 1500 + Math.random() * 2000 : 400 + Math.random() * 800); // slower by day, like talking
   }
 
   addBot() {
@@ -203,6 +206,7 @@ export class Room {
       case 'closeVote': hostOnly(); needGame(); g.closeVote(); break;
       case 'endDay': hostOnly(); needGame(); g.endDay(); break;
       case 'dayAbility': needGame(); g.useDayAbility(playerId, msg.character, msg.choice); break;
+      case 'say': needGame(); g.say(playerId, msg.text); break;
       case 'bluff': needGame(); g.setBluff(playerId, msg.character || null, msg.backup !== false); break;
       default: throw new GameError(`Unknown message ${msg.t}`);
     }
